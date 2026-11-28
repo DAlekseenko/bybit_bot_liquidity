@@ -59,6 +59,7 @@ func NextCloseAll(in CloseAllInput) CloseAllStep {
 	var step CloseAllStep
 	inFlight := false
 	activeCloses := map[string]bool{}
+	positions := map[string]bool{}
 	universe := map[string]bool{}
 	for _, s := range in.Symbols {
 		universe[s] = true
@@ -95,11 +96,16 @@ func NextCloseAll(in CloseAllInput) CloseAllStep {
 		}
 	}
 	for _, p := range in.Inventory.Positions {
-		if activeCloses[p.Symbol] {
+		size, err := p.Size.Cmp(model.Zero())
+		if err != nil {
+			step.find(FindingPositionMismatch, p.Symbol)
 			continue
 		}
-		size, err := p.Size.Cmp(model.Zero())
-		if err != nil || size == 0 {
+		if size == 0 {
+			continue
+		}
+		positions[p.Symbol] = true
+		if activeCloses[p.Symbol] {
 			continue
 		}
 		if !universe[p.Symbol] {
@@ -119,6 +125,11 @@ func NextCloseAll(in CloseAllInput) CloseAllStep {
 			step.find(FindingPositionMismatch, p.Symbol+"/dust")
 		} else {
 			step.Close = append(step.Close, CloseOrder{Symbol: p.Symbol, Quantity: p.Size})
+		}
+	}
+	for symbol, qty := range in.Ledger {
+		if size, err := qty.Cmp(model.Zero()); !positions[symbol] && (err != nil || size != 0) {
+			step.find(FindingPositionMismatch, symbol)
 		}
 	}
 	step.sortFindings()

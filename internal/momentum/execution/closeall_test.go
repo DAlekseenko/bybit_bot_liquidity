@@ -46,6 +46,7 @@ func TestCloseAllSequence(t *testing.T) {
 	}
 	in.Closes["BTCUSDT"] = apply(t, newOrder(t), Evidence{Kind: EvidenceAccepted, OrderID: "o1"}, fill(t, "e1", "0.01"))
 	in.Inventory.Positions = nil
+	in.Ledger["BTCUSDT"] = model.Zero()
 	if step = NextCloseAll(in); step.Phase != CloseAllClosed {
 		t.Fatalf("flat account must be CLOSED: %+v", step)
 	}
@@ -77,6 +78,13 @@ func TestCloseAllBlocks(t *testing.T) {
 	if step := NextCloseAll(manual); step.Phase != CloseAllBlocked || len(step.Close) != 0 {
 		t.Fatalf("manual exposure must not be closed: %+v", step)
 	}
+	for _, positions := range [][]model.AccountPosition{nil, {{Symbol: "BTCUSDT", Size: model.Zero()}}} {
+		in := closeInput(t)
+		in.Inventory.Positions = positions
+		if step := NextCloseAll(in); step.Phase != CloseAllBlocked || len(step.Findings) != 1 || step.Findings[0].Kind != FindingPositionMismatch {
+			t.Fatalf("ledger remainder must block CLOSED: %+v", step)
+		}
+	}
 }
 
 // TestCloseAllOpeningSettlement запрещает закрытия и CLOSED до подтверждения всех входов.
@@ -105,6 +113,7 @@ func TestCloseAllOpeningSettlement(t *testing.T) {
 		t.Fatalf("settled opening must allow closing: %+v", step)
 	}
 	in.Inventory.Positions = nil
+	in.Ledger["BTCUSDT"] = model.Zero()
 	if step := NextCloseAll(in); step.Phase != CloseAllClosed {
 		t.Fatalf("flat settled account: %+v", step)
 	}
