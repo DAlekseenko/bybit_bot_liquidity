@@ -78,3 +78,57 @@ func TestCloseAllBlocks(t *testing.T) {
 		t.Fatalf("manual exposure must not be closed: %+v", step)
 	}
 }
+
+// TestCloseAllOpeningSettlement запрещает закрытия и CLOSED до подтверждения всех входов.
+func TestCloseAllOpeningSettlement(t *testing.T) {
+	for _, l := range []Lifecycle{
+		{}, newOrder(t), apply(t, newOrder(t), Evidence{Kind: EvidenceSent}),
+		apply(t, newOrder(t), Evidence{Kind: EvidenceTimeout}, Evidence{Kind: EvidenceNotFound}),
+		apply(t, newOrder(t), Evidence{Kind: EvidenceAccepted, OrderID: "o1"}),
+		apply(t, newOrder(t), fill(t, "partial", "0.004")),
+		apply(t, newOrder(t), status(t, "PartiallyFilledCanceled", "0.004")),
+	} {
+		for _, flat := range []bool{false, true} {
+			in := closeInput(t)
+			in.Openings = []Lifecycle{apply(t, newOrder(t), status(t, "Cancelled", "0")), l}
+			if flat {
+				in.Inventory.Positions = nil
+			}
+			if step := NextCloseAll(in); step.Phase != CloseAllVerifying || len(step.Close)+len(step.Cancel) != 0 {
+				t.Fatalf("unresolved opening %s flat=%v: %+v", l.State(), flat, step)
+			}
+		}
+	}
+	in := closeInput(t)
+	in.Openings = []Lifecycle{apply(t, newOrder(t), status(t, "PartiallyFilledCanceled", "0.004"), fill(t, "partial", "0.004"))}
+	if step := NextCloseAll(in); step.Phase != CloseAllClosing {
+		t.Fatalf("settled opening must allow closing: %+v", step)
+	}
+	in.Inventory.Positions = nil
+	if step := NextCloseAll(in); step.Phase != CloseAllClosed {
+		t.Fatalf("flat settled account: %+v", step)
+	}
+}
+
+// TestCloseAllTracksClose сохраняет активное закрытие, но отменяет другую заявку того же символа.
+func TestCloseAllTracksClose(t *testing.T) {
+	l, err := NewLifecycle("cm-close", dec(t, "0.01"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, evidence := range [][]Evidence{
+		{Evidence{Kind: EvidenceSent}, {Kind: EvidenceTimeout}},
+		{status(t, "New", "0")}, {fill(t, "partial", "0.004")}, {fill(t, "full", "0.01")},
+	} {
+		in := closeInput(t)
+		in.Closes["BTCUSDT"] = apply(t, l, evidence...)
+		in.Inventory.Orders = []model.AccountOrder{{OrderID: "o1", OrderLinkID: "cm-close", Symbol: "BTCUSDT", Side: "Sell", ReduceOnly: true}}
+		if step := NextCloseAll(in); step.Phase != CloseAllVerifying || len(step.Close)+len(step.Cancel) != 0 {
+			t.Fatalf("must await own close: %+v", step)
+		}
+		in.Inventory.Orders = append(in.Inventory.Orders, model.AccountOrder{OrderID: "o2", OrderLinkID: "cm-open", Symbol: "BTCUSDT"})
+		if step := NextCloseAll(in); step.Phase != CloseAllCancelling || len(step.Cancel) != 1 || step.Cancel[0].OrderID != "o2" {
+			t.Fatalf("cancel only the opening: %+v", step)
+		}
+	}
+}

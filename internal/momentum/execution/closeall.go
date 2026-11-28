@@ -28,6 +28,7 @@ type CloseAllInput struct {
 	MinQty    map[string]model.Decimal // минимальный объём закрытия по символу
 	Ledger    map[string]model.Decimal // позиции стратегии по ledger: закрывается только совпадающий размер
 	Closes    map[string]Lifecycle     // последнее закрытие по символу
+	Openings  []Lifecycle              // все сохранённые входы; до закрытий требуется урегулировать каждый
 }
 
 // CloseOrder — reduce-only закрытие позиции символа на её текущий размер.
@@ -45,23 +46,32 @@ type CloseAllStep struct {
 }
 
 // NextCloseAll выводит шаг close_all_and_halt. HALTED сохраняется до действий;
-// свои активные заявки отменяются до закрытий; закрываются только позиции
+// свои заявки на вход отменяются и урегулируются до закрытий; закрываются только позиции
 // universe стратегии и только при совпадении размера с ledger; чужие позиции,
 // ручные докупки и заявки лишь попадают в Findings. CLOSED —
 // только когда биржа подтверждает нулевые позиции, своих заявок нет, все
-// закрытия урегулированы и расхождений нет; dust и неизвестный исход не CLOSED.
+// входы и закрытия урегулированы и расхождений нет; dust и неизвестный исход не CLOSED.
 // Закрытие не повторяется, пока предыдущее по символу не урегулировано.
 func NextCloseAll(in CloseAllInput) CloseAllStep {
 	if !in.Halted {
 		return CloseAllStep{Phase: CloseAllPersistHalt}
 	}
 	var step CloseAllStep
+	inFlight := false
+	activeCloses := map[string]bool{}
 	universe := map[string]bool{}
 	for _, s := range in.Symbols {
 		universe[s] = true
 	}
 	for _, o := range in.Inventory.Orders {
 		if model.OrderOwnedBy(o, in.Namespace) {
+			if l, ok := in.Closes[o.Symbol]; ok && l.valid() && l.orderLinkID == o.OrderLinkID &&
+				(l.OrderID() == "" || l.OrderID() == o.OrderID) && o.ReduceOnly && o.Side == "Sell" {
+				// Уже отправленное закрытие ждём, не отменяем; активный снимок ещё не доказывает ноль.
+				inFlight = true
+				activeCloses[o.Symbol] = true
+				continue
+			}
 			step.Cancel = append(step.Cancel, o)
 		} else {
 			step.find(FindingForeignOrder, o.Symbol+"/"+o.OrderID)
@@ -72,13 +82,22 @@ func NextCloseAll(in CloseAllInput) CloseAllStep {
 		step.sortFindings()
 		return step
 	}
-	inFlight := false
+	for _, l := range in.Openings {
+		if !l.Settled() {
+			step.Phase = CloseAllVerifying
+			step.sortFindings()
+			return step
+		}
+	}
 	for _, l := range in.Closes {
 		if !l.Settled() {
 			inFlight = true
 		}
 	}
 	for _, p := range in.Inventory.Positions {
+		if activeCloses[p.Symbol] {
+			continue
+		}
 		size, err := p.Size.Cmp(model.Zero())
 		if err != nil || size == 0 {
 			continue
