@@ -48,6 +48,14 @@ func journalFixture(t *testing.T) (storage.TestnetAccountFacts, bybit.StartupEvi
 	inv := model.AccountInventory{Positions: []model.AccountPosition{{Symbol: symbol, Side: "Buy", Size: amount(t, "8")}}, Orders: []model.AccountOrder{}}
 	e := bybit.StartupEvidence{Windows: 1, HistoryPages: 2, Symbols: []string{symbol}, Start: start, End: start.Add(time.Hour), Inventory: inv, Executions: []bybit.ExecutionRecord{fresh, known}, Transactions: []bybit.TransactionRecord{{ID: "tx", Type: "TRADE", Symbol: symbol, OrderLinkID: it.OrderLinkID, TradeID: known.ExecutionID}}}
 	e.Transactions = append(e.Transactions, bybit.TransactionRecord{ID: "tx-new", Type: "TRADE", Symbol: symbol, OrderLinkID: it.OrderLinkID, TradeID: fresh.ExecutionID})
+	for i := range e.Transactions {
+		tx := &e.Transactions[i]
+		tx.TradeAmountsPresent = true
+		tx.CashFlow = model.Zero()
+		tx.Funding = model.Zero()
+		tx.Fee = amount(t, "0.01")
+		tx.Change = amount(t, "-0.01")
+	}
 	return f, e, map[string]model.Decimal{symbol: amount(t, "10")}
 }
 
@@ -70,7 +78,7 @@ func TestStartupJournal(t *testing.T) {
 
 // TestStartupJournalFailures проверяет, что спорное свидетельство не выдаёт даже частичного журнала.
 func TestStartupJournalFailures(t *testing.T) {
-	for _, kind := range []string{"baseline", "no-symbols", "no-pages", "stale", "dup-intent", "dup-stored", "dup-broker", "dup-tx", "unknown-type", "adl", "manual-fill", "wrong-link", "symbol", "side", "quantity", "price", "time", "fee", "cut", "miss", "overfill", "foreign-order", "orphan-order", "hedge", "mixed-orders", "unknown-transaction", "missing-transaction", "terminal", "zero-qty", "duplicate-position", "future-fill"} {
+	for _, kind := range []string{"baseline", "no-symbols", "no-pages", "stale", "dup-intent", "dup-stored", "dup-broker", "dup-tx", "unknown-type", "adl", "manual-fill", "wrong-link", "symbol", "side", "quantity", "price", "time", "fee", "cut", "miss", "overfill", "foreign-order", "orphan-order", "hedge", "mixed-orders", "unknown-transaction", "missing-transaction", "tx-fee", "tx-change", "tx-missing-amounts", "terminal", "zero-qty", "duplicate-position", "future-fill"} {
 		t.Run(kind, func(t *testing.T) {
 			f, e, b := journalFixture(t)
 			stored := &f.Fills[1]
@@ -126,6 +134,12 @@ func TestStartupJournalFailures(t *testing.T) {
 				e.Inventory.Positions[0].PositionIdx = 1
 			case "mixed-orders":
 				e.Executions[0].OrderID = "other"
+			case "tx-fee":
+				e.Transactions[0].Fee = amount(t, "-0.01")
+			case "tx-change":
+				e.Transactions[0].Change = amount(t, "0.01")
+			case "tx-missing-amounts":
+				e.Transactions[0].TradeAmountsPresent = false
 			case "missing-transaction":
 				e.Transactions = e.Transactions[:1]
 			case "unknown-transaction":
@@ -159,5 +173,16 @@ func TestHistoricCancelledFill(t *testing.T) {
 	r := execution.ReconcileStartup(j.Input)
 	if len(r.Findings) != 0 || len(r.Repairs) != 1 || r.Repairs[0].Kind != execution.RepairRecordFill || r.Repairs[0].Fill.ExecutionID != "fresh" {
 		t.Fatalf("аудит %+v", r)
+	}
+}
+
+// TestTradeReceiptSignedFee проверяет rebate, расходы и явные нули без округления.
+func TestTradeReceiptSignedFee(t *testing.T) {
+	for _, tc := range [][2]string{{"0.001", "1.499"}, {"-0.001", "1.501"}, {"0", "1.5"}} {
+		fee := amount(t, tc[0])
+		tx := bybit.TransactionRecord{TradeAmountsPresent: true, CashFlow: amount(t, "2"), Funding: amount(t, "-0.5"), Fee: fee, Change: amount(t, tc[1])}
+		if !consistentTradeAmounts(tx, model.ConfirmedFill{FeeUSDT: fee}) {
+			t.Fatalf("комиссия %s", tc[0])
+		}
 	}
 }

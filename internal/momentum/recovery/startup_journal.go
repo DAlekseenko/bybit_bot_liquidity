@@ -120,7 +120,7 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 	settled := map[string]bool{}
 	for _, tx := range e.Transactions {
 		x, ok := trades[tx.TradeID]
-		if txIDs[tx.ID] || tx.ID == "" || tx.Type != "TRADE" || !ok || tx.Symbol != x.Symbol || tx.OrderLinkID != x.OrderLinkID {
+		if txIDs[tx.ID] || tx.ID == "" || tx.Type != "TRADE" || !ok || !consistentTradeAmounts(tx, x.Fill) || tx.Symbol != x.Symbol || tx.OrderLinkID != x.OrderLinkID {
 			return refused("transaction_unverified", tx.ID)
 		}
 		if settled[tx.TradeID] {
@@ -181,4 +181,17 @@ func equal(a, b model.Decimal) bool {
 // refused возвращает только одно предметное расхождение без частично проверенного журнала.
 func refused(kind execution.FindingKind, subject string) (StartupJournal, *execution.Finding) {
 	return StartupJournal{}, &execution.Finding{Kind: kind, Subject: subject}
+}
+
+// consistentTradeAmounts сверяет знак комиссии и изменение баланса по исходным суммам TRADE.
+func consistentTradeAmounts(tx bybit.TransactionRecord, fill model.ConfirmedFill) bool {
+	if !tx.TradeAmountsPresent || !equal(tx.Fee, fill.FeeUSDT) {
+		return false
+	}
+	gross, err := tx.CashFlow.Add(tx.Funding)
+	if err != nil {
+		return false
+	}
+	change, err := gross.Sub(tx.Fee)
+	return err == nil && equal(change, tx.Change)
 }
