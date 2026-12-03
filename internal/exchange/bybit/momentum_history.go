@@ -14,6 +14,8 @@ import (
 // ExecutionRecord — одно исполнение; Fill заполнен только для сделок (Trade, AdlTrade, BustTrade).
 type ExecutionRecord struct {
 	OrderID, OrderLinkID, ExecType string
+	ExecutionID, Symbol            string
+	At                             time.Time
 	Fill                           model.ConfirmedFill
 	IsTrade                        bool
 }
@@ -140,7 +142,8 @@ func (it executionItem) record(symbol string, w HistoryWindow) (ExecutionRecord,
 	if err != nil || it.Symbol != symbol || it.ExecID == "" || it.OrderID == "" || it.ExecType == "" {
 		return ExecutionRecord{}, fmt.Errorf("%w: execution", ErrHistoryData)
 	}
-	record := ExecutionRecord{OrderID: it.OrderID, OrderLinkID: it.OrderLinkID, ExecType: it.ExecType}
+	record := ExecutionRecord{OrderID: it.OrderID, OrderLinkID: it.OrderLinkID, ExecType: it.ExecType,
+		ExecutionID: it.ExecID, Symbol: it.Symbol, At: at}
 	switch it.ExecType {
 	case "Trade", "AdlTrade", "BustTrade":
 	default:
