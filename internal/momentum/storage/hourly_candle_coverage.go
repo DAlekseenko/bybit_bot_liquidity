@@ -18,13 +18,20 @@ const (
 
 // CheckHourlyCandleCoverage проверяет timestamps и Confirmed одной переданной membership.
 func CheckHourlyCandleCoverage(key CandleStream, start, end time.Time, rows []StoredCandle) (HourlyCandleCoverageStatus, error) {
-	const hourMS int64 = 3600000
+	if key.IntervalCode != "60" {
+		return "", errors.Join(ErrCandles, ErrCandleArgument)
+	}
+	return CheckCandleCoverage(key, start, end, rows)
+}
+
+// CheckCandleCoverage проверяет непрерывность и подтверждение дневного либо часового ряда.
+func CheckCandleCoverage(key CandleStream, start, end time.Time, rows []StoredCandle) (HourlyCandleCoverageStatus, error) {
 	step, err := candleKey(key)
-	if err != nil || step != hourMS || !candleTime(start, hourMS) || !candleTime(end, hourMS) || !start.Before(end) {
+	if err != nil || !candleTime(start, step) || !candleTime(end, step) || !start.Before(end) {
 		return "", errors.Join(ErrCandles, ErrCandleArgument)
 	}
 	startMS, endMS := start.UnixMilli(), end.UnixMilli()
-	expectedCount := (endMS - startMS) / hourMS
+	expectedCount := (endMS - startMS) / step
 	if int64(len(rows)) > expectedCount {
 		return "", errors.Join(ErrCandles, ErrCandleArgument)
 	}
@@ -34,11 +41,11 @@ func CheckHourlyCandleCoverage(key CandleStream, start, end time.Time, rows []St
 	gap, unconfirmed := false, false
 	for i, row := range rows {
 		stamp := row.OpenTime
-		if !candleTime(stamp, hourMS) || stamp.Before(start) || !stamp.Before(end) ||
+		if !candleTime(stamp, step) || stamp.Before(start) || !stamp.Before(end) ||
 			(i > 0 && !rows[i-1].OpenTime.Before(stamp)) {
 			return "", errors.Join(ErrCandles, ErrCandleArgument)
 		}
-		wanted := endMS - int64(len(rows)-i)*hourMS
+		wanted := endMS - int64(len(rows)-i)*step
 		gap = gap || stamp.UnixMilli() != wanted
 		unconfirmed = unconfirmed || !row.Confirmed
 	}

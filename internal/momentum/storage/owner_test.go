@@ -135,11 +135,15 @@ func TestExecutionOwnerReleaseEdgeCases(t *testing.T) {
 	migrationResult(t, c.MarkReconciled("rec"), nil)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	migrationResult(t, c.Release(canceled, ownerT0.Add(3*time.Minute)), ErrOwnerLost)
+	err = c.Release(canceled, ownerT0.Add(3*time.Minute))
+	migrationResult(t, err, ErrOwnerLost)
+	migrationResult(t, err, context.Canceled)
+	migrationResult(t, c.Release(ctx, ownerT0), nil)
 	d, err := AcquireExecutionOwner(ctx, db, ownerID("d", "s"), ownerT0.Add(4*time.Minute))
 	migrationResult(t, err, nil)
 	defer d.Release(ctx, ownerT0.Add(5*time.Minute))
 	planRepositoryCheck(t, d.NeedsReconciliation(), "release without confirmed clean shutdown must require reconciliation")
+	migrationResult(t, d.Permit(ctx), ErrOwnerReconciliationRequired)
 	migrationValue(t, db, ownerHistory, "a:STALE_TAKEOVER,b:STALE_TAKEOVER,c:LOCK_LOST,d:active")
 }
 
@@ -185,4 +189,20 @@ func TestExecutionOwnerNilRelease(t *testing.T) {
 	migrationResult(t, a.Permit(ctx), nil)
 	migrationResult(t, a.Release(ctx, ownerT0.Add(time.Minute)), nil)
 	migrationValue(t, db, ownerHistory, "a:CLEAN_SHUTDOWN")
+}
+
+// TestExecutionOwnerReleaseNoUpdate проверяет потерю владения при нуле затронутых строк.
+func TestExecutionOwnerReleaseNoUpdate(t *testing.T) {
+	ctx := t.Context()
+	db := ownerDatabase(t)
+	a := acquireOwner(t, db, ownerID("a", "s"), ownerT0)
+	marketStatement(t, db, `CREATE FUNCTION suppress_clean_release() RETURNS trigger LANGUAGE plpgsql AS
+ $$ BEGIN RETURN NULL; END $$`, true)
+	marketStatement(t, db, `CREATE TRIGGER suppress_clean BEFORE UPDATE ON momentum.execution_owner_sessions
+ FOR EACH ROW WHEN (NEW.end_reason = 'CLEAN_SHUTDOWN') EXECUTE FUNCTION suppress_clean_release()`, true)
+	migrationResult(t, a.Release(ctx, ownerT0.Add(time.Minute)), ErrOwnerLost)
+	migrationResult(t, a.Permit(ctx), ErrOwnerLost)
+	b := acquireOwner(t, db, ownerID("b", "s"), ownerT0.Add(2*time.Minute))
+	migrationResult(t, b.Permit(ctx), ErrOwnerReconciliationRequired)
+	migrationValue(t, db, ownerHistory, "a:LOCK_LOST,b:active")
 }
