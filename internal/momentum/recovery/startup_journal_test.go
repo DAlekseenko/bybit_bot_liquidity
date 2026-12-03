@@ -47,6 +47,7 @@ func journalFixture(t *testing.T) (storage.TestnetAccountFacts, bybit.StartupEvi
 	f := storage.TestnetAccountFacts{Binding: storage.TestnetRunBinding{Plan: storage.StoredPlanRevision{Plan: plan}}, Intents: []storage.TestnetIntentFact{it}, Fills: []storage.TestnetFillFact{{OrderLinkID: it.OrderLinkID, ConfirmedFill: old.Fill}, {OrderLinkID: it.OrderLinkID, ConfirmedFill: known.Fill}}, NetFilledQty: map[string]model.Decimal{symbol: amount(t, "-2")}}
 	inv := model.AccountInventory{Positions: []model.AccountPosition{{Symbol: symbol, Side: "Buy", Size: amount(t, "8")}}, Orders: []model.AccountOrder{}}
 	e := bybit.StartupEvidence{Windows: 1, HistoryPages: 2, Symbols: []string{symbol}, Start: start, End: start.Add(time.Hour), Inventory: inv, Executions: []bybit.ExecutionRecord{fresh, known}, Transactions: []bybit.TransactionRecord{{ID: "tx", Type: "TRADE", Symbol: symbol, OrderLinkID: it.OrderLinkID, TradeID: known.ExecutionID}}}
+	e.Transactions = append(e.Transactions, bybit.TransactionRecord{ID: "tx-new", Type: "TRADE", Symbol: symbol, OrderLinkID: it.OrderLinkID, TradeID: fresh.ExecutionID})
 	return f, e, map[string]model.Decimal{symbol: amount(t, "10")}
 }
 
@@ -69,7 +70,7 @@ func TestStartupJournal(t *testing.T) {
 
 // TestStartupJournalFailures проверяет, что спорное свидетельство не выдаёт даже частичного журнала.
 func TestStartupJournalFailures(t *testing.T) {
-	for _, kind := range []string{"baseline", "no-symbols", "no-pages", "stale", "dup-intent", "dup-stored", "dup-broker", "dup-tx", "unknown-type", "adl", "manual-fill", "wrong-link", "symbol", "side", "quantity", "price", "time", "fee", "cut", "miss", "overfill", "foreign-order", "orphan-order", "hedge", "mixed-orders", "unknown-transaction", "terminal", "zero-qty", "duplicate-position", "future-fill"} {
+	for _, kind := range []string{"baseline", "no-symbols", "no-pages", "stale", "dup-intent", "dup-stored", "dup-broker", "dup-tx", "unknown-type", "adl", "manual-fill", "wrong-link", "symbol", "side", "quantity", "price", "time", "fee", "cut", "miss", "overfill", "foreign-order", "orphan-order", "hedge", "mixed-orders", "unknown-transaction", "missing-transaction", "terminal", "zero-qty", "duplicate-position", "future-fill"} {
 		t.Run(kind, func(t *testing.T) {
 			f, e, b := journalFixture(t)
 			stored := &f.Fills[1]
@@ -125,6 +126,8 @@ func TestStartupJournalFailures(t *testing.T) {
 				e.Inventory.Positions[0].PositionIdx = 1
 			case "mixed-orders":
 				e.Executions[0].OrderID = "other"
+			case "missing-transaction":
+				e.Transactions = e.Transactions[:1]
 			case "unknown-transaction":
 				e.Transactions[0].Type = "TRANSFER"
 			case "terminal":

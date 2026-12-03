@@ -117,12 +117,22 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 		j.Input.Positions[sf.Symbol] = base
 	}
 	txIDs := map[string]bool{}
+	settled := map[string]bool{}
 	for _, tx := range e.Transactions {
 		x, ok := trades[tx.TradeID]
 		if txIDs[tx.ID] || tx.ID == "" || tx.Type != "TRADE" || !ok || tx.Symbol != x.Symbol || tx.OrderLinkID != x.OrderLinkID {
 			return refused("transaction_unverified", tx.ID)
 		}
+		if settled[tx.TradeID] {
+			return refused("transaction_unverified", tx.ID)
+		}
 		txIDs[tx.ID] = true
+		settled[tx.TradeID] = true
+	}
+	for _, x := range e.Executions {
+		if !settled[x.ExecutionID] {
+			return refused("transaction_missing", x.ExecutionID)
+		}
 	}
 	positions := map[string]bool{}
 	for _, p := range e.Inventory.Positions {
