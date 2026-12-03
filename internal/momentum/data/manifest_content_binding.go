@@ -10,6 +10,15 @@ import (
 // ErrManifestContentBinding обозначает несогласованные метаданные и байты content.
 var ErrManifestContentBinding = errors.New("invalid momentum manifest content binding")
 
+const (
+	// TradeCandleContentFormat обозначает канонический формат торговых свечей.
+	TradeCandleContentFormat = tradeCandleContentFormat
+	// MarkPriceContentFormat обозначает канонический формат mark price.
+	MarkPriceContentFormat = markPriceContentFormat
+	// FundingContentFormat обозначает канонический формат событий funding.
+	FundingContentFormat = fundingContentFormat
+)
+
 // CheckManifestContentBindings проверяет только content-ссылки; успех не означает replay readiness.
 // Evidence-ссылки остаются непрозрачными; функция не читает I/O и не меняет входы.
 func CheckManifestContentBindings(input ManifestInput, artifacts map[string][]byte) error {
