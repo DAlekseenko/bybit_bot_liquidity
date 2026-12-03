@@ -30,6 +30,9 @@ type FillAdmission func(
 	buyPrices, sellPrices map[string]model.Decimal,
 ) error
 
+// FillSimulation определяет модель исполнения одной фазы стратегии.
+type FillSimulation func(FillInput) (backtest.BaselineFillBatchResult, error)
+
 // FillInput задаёт явные параметры локальной симуляции полного baseline-пакета.
 type FillInput struct {
 	Symbols               []string
@@ -47,8 +50,8 @@ func SimulateBaselineFills(in FillInput) (backtest.BaselineFillBatchResult, erro
 	return simulatePaperFills(in, planner.ProjectBaselineDeltas, backtest.ApplyFullBaselineFillBatch)
 }
 
-// simulateResetCloseFills оценивает виртуальные продажи по проверенному закрывающему плану.
-func simulateResetCloseFills(in FillInput) (backtest.BaselineFillBatchResult, error) {
+// SimulateResetCloseFills оценивает виртуальные продажи по проверенному закрывающему плану.
+func SimulateResetCloseFills(in FillInput) (backtest.BaselineFillBatchResult, error) {
 	return simulatePaperFills(in, planner.ProjectPaperResetCloseDeltas, backtest.ApplyFullPaperResetClose)
 }
 

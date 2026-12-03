@@ -20,6 +20,7 @@ func resetPrepareFixture(t *testing.T) CycleInput {
 	in.Run.Config, err = config.Parse(bytes.ReplaceAll(raw, []byte("baseline_delta_1x"), []byte("isolated_weekly_reset")))
 	requireCycleSuccess(t, err)
 	in.PlanBuilder, in.Admission, in.FormulaID = planner.BuildResetPaperClosePlan, planner.AdmitResetPaperClose, "close"
+	in.Simulation = SimulateResetCloseFills
 	return in
 }
 
@@ -30,12 +31,19 @@ func TestPaperResetPrepare(t *testing.T) {
 	if len(p.ExpectedFills()) != 0 || !isZero(p.ExpectedAfter().Positions["BTCUSDT"].Quantity) || p.Plan().Metadata().FormulaID != "close" {
 		t.Fatal("неверный исходный cash")
 	}
-	again, err := DecodePreparedCycle(p.Payload(), nil, in.PlanBuilder, in.Admission)
+	again, err := DecodePreparedCycleWithSimulation(p.Payload(), nil, in.PlanBuilder, in.Admission, in.Simulation)
 	requireCycleSuccess(t, err)
 	if !bytes.Equal(again.Payload(), p.Payload()) {
 		t.Fatal("изменились исходные байты")
 	}
+	if _, err := DecodePreparedCycle(p.Payload(), nil, in.PlanBuilder, in.Admission); err == nil {
+		t.Fatal("модель baseline приняла reset")
+	}
+	if _, err := DecodePreparedCycleWithSimulation(p.Payload(), nil, in.PlanBuilder, in.Admission, nil); err == nil {
+		t.Fatal("нет явной модели исполнения")
+	}
 	for _, change := range []func(*CycleInput){
+		func(i *CycleInput) { i.Simulation = SimulateBaselineFills },
 		func(i *CycleInput) { i.FormulaID = planner.BaselinePaperFormulaID },
 		func(i *CycleInput) { i.Admission = planner.AdmitBaselineExecution },
 		func(i *CycleInput) { i.Observation.TradeWindows = nil },
@@ -65,7 +73,7 @@ func TestPaperResetCloseSales(t *testing.T) {
 	positions := d.Cutoff.Positions
 	positions[symbol] = model.LongPosition{Quantity: quantities[symbol], CostBasisUSDT: cycleAmount(t, "18")}
 	f := FillInput{Symbols: d.Run.Config.Values().Symbols, Plan: plan, Rules: d.Profile.Parameters.Rules, Positions: positions, WalletUSDT: cycleAmount(t, "1000"), FeeRate: cycleAmount(t, "0.001"), SlippageRate: cycleAmount(t, "0.01"), ReferencePrices: prices, Admission: planner.AdmitResetPaperClose}
-	b, err := simulateResetCloseFills(f)
+	b, err := SimulateResetCloseFills(f)
 	requireCycleSuccess(t, err)
 	if len(b.Postings) != 1 || b.Postings[0].Fill.Side != model.FillSell || !decimalEqual(b.Postings[0].Fill.ExecutionPrice, cycleAmount(t, "9.9")) || !decimalEqual(b.FeesUSDT, cycleAmount(t, "0.0198")) || !decimalEqual(b.WalletUSDT, cycleAmount(t, "1001.7802")) || !isZero(b.Positions[symbol].Quantity) {
 		t.Fatal("неверная экономика виртуальной продажи")
@@ -76,7 +84,7 @@ func TestPaperResetCloseSales(t *testing.T) {
 	rule := f.Rules[symbol]
 	rule.MaxMarketQty = cycleAmount(t, "1")
 	f.Rules[symbol] = rule
-	if _, err := simulateResetCloseFills(f); !errors.Is(err, backtest.ErrBaselineFillResidual) {
+	if _, err := SimulateResetCloseFills(f); !errors.Is(err, backtest.ErrBaselineFillResidual) {
 		t.Fatal("частичное закрытие принято", err)
 	}
 }
