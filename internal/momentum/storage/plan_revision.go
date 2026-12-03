@@ -64,6 +64,19 @@ func StorePlanRevision(ctx context.Context, db *sql.DB, plan model.TradePlan) (S
 		return StoredPlanRevision{}, planRevisionFailure(ctx, nil)
 	}
 	defer tx.Rollback()
+	stored, err := storePlanRevisionTx(ctx, tx, plan, payload)
+	if err != nil {
+		return StoredPlanRevision{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return StoredPlanRevision{}, planRevisionFailure(ctx, nil)
+	}
+	return stored, nil
+}
+
+// storePlanRevisionTx записывает и повторно читает точный канонический план в транзакции вызывающего.
+func storePlanRevisionTx(ctx context.Context, tx *sql.Tx, plan model.TradePlan, payload []byte) (StoredPlanRevision, error) {
+	meta := plan.Metadata()
 	if err := checkPlanRevisionRun(ctx, tx, plan); err != nil {
 		return StoredPlanRevision{}, err
 	}
@@ -82,7 +95,7 @@ func StorePlanRevision(ctx context.Context, db *sql.DB, plan model.TradePlan) (S
 		previousKey, _ = hex.DecodeString(meta.PreviousHash)
 	}
 	digest := sha256.Sum256(payload)
-	_, err = tx.ExecContext(ctx, `INSERT INTO momentum.plan_revisions(run_id,revision,plan_hash,previous_hash,payload,payload_sha256)
+	_, err := tx.ExecContext(ctx, `INSERT INTO momentum.plan_revisions(run_id,revision,plan_hash,previous_hash,payload,payload_sha256)
  VALUES ($1,$2::numeric,$3,$4,$5,$6) ON CONFLICT (run_id,revision) DO NOTHING`, meta.RunID, strconv.FormatUint(meta.Revision, 10), planKey, previousKey, payload, digest[:])
 	if err != nil {
 		var failure *pq.Error
@@ -101,9 +114,6 @@ func StorePlanRevision(ctx context.Context, db *sql.DB, plan model.TradePlan) (S
 	actual, _ := model.EncodeTradePlan(stored.Plan)
 	if stored.Plan.Hash() != plan.Hash() || !bytes.Equal(actual, payload) {
 		return StoredPlanRevision{}, planRevisionFailure(ctx, ErrPlanRevisionConflict)
-	}
-	if err := tx.Commit(); err != nil {
-		return StoredPlanRevision{}, planRevisionFailure(ctx, nil)
 	}
 	return stored, nil
 }
