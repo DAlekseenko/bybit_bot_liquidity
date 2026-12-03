@@ -109,7 +109,7 @@ func TestEmptyPaperControlArguments(t *testing.T) {
 	paperSchemaExec(t, pool, "", "UPDATE momentum.execution_owner_sessions SET ended_at=last_seen_at, end_reason='CLEAN_SHUTDOWN' WHERE session_id='first'")
 	emptyPaperReject(t, ctx, db, owner, in, ErrPaperFenceDenied)
 	planRepositoryCheck(t, emptyPaperSnapshot(t, pool) == before, "неподтверждённый владелец создал данные")
-	migrationResult(t, owner.Release(ctx, ownerT0), nil)
+	migrationResult(t, owner.Release(ctx, ownerT0), ErrOwnerLost)
 	owner = acquireOwner(t, db, emptyPaperOwner(in.Scope, "second"), ownerT0)
 	paperRequire(t, db, in, nil)
 	paperSchemaExec(t, db, "", "ALTER TABLE momentum.control_revisions DISABLE TRIGGER USER")

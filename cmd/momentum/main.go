@@ -45,7 +45,7 @@ func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperR
 		defer stop()
 		if len(args) > 1 {
 			switch args[1] {
-			case "status", "pause", "resume", "close-all":
+			case "status", "pause", "resume", "close-all", "telegram":
 				return runOperator(ctx, args[1:], stdout)
 			}
 		}
@@ -54,6 +54,12 @@ func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperR
 			return nil
 		}
 		return err
+	}
+	if len(args) > 0 && args[0] == "import-candles" {
+		return runCandleImport(parent, args[1:], stdout, rt.transport)
+	}
+	if len(args) > 0 && args[0] == "import-mark" {
+		return runMarkImport(parent, args[1:], stdout, rt.transport)
 	}
 	if len(args) > 0 && args[0] == "backtest" {
 		return runBacktest(parent, args[1:], stdout)

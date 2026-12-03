@@ -50,6 +50,12 @@ func runOperator(ctx context.Context, args []string, out io.Writer) error {
 	svc.WithOwner = func(ctx context.Context, fn func(*s.ExecutionOwner) error) error {
 		return withOperatorOwner(ctx, db, scope, fn)
 	}
+	if cmd.Kind == "telegram" {
+		if cmd != (paper.OperatorCommand{Kind: "telegram"}) {
+			return paper.ErrOperatorCommand
+		}
+		return runPaperTelegram(ctx, svc)
+	}
 	var result paper.OperatorResult
 	if cmd.Kind == "status" {
 		if cmd != (paper.OperatorCommand{Kind: "status"}) {

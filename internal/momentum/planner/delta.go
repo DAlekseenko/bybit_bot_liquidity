@@ -59,9 +59,39 @@ func (p DeltaProjection) RequiresReductionConfirmation() bool {
 
 // ProjectBaselineDeltas строит расчётную проекцию без изменения TradePlan.
 func ProjectBaselineDeltas(symbols []string, plan model.TradePlan, rules map[string]MarketDeltaRules) (DeltaProjection, error) {
-	canonical, err := config.CanonicalSymbols(symbols)
 	meta := plan.Metadata()
-	if err != nil || plan.Hash() == "" || meta.ProfileID != "baseline_delta_1x" || meta.FormulaID != "D-01" {
+	if meta.ProfileID != "baseline_delta_1x" || meta.FormulaID != "D-01" {
+		return DeltaProjection{}, ErrInvalidDeltaPlan
+	}
+	return projectDeltas(symbols, plan, rules)
+}
+
+// ProjectResetDeltas проверяет фазу D-02 и вычисляет исполнимые количества.
+// Для открытия previousHash должен совпадать с хешем закрывающей ревизии.
+func ProjectResetDeltas(symbols []string, plan model.TradePlan, previousHash string, rules map[string]MarketDeltaRules) (DeltaProjection, error) {
+	meta := plan.Metadata()
+	closing := previousHash == ""
+	if meta.ProfileID != "isolated_weekly_reset" || plan.Snapshot().Environment() != "backtest" || meta.PreviousHash != previousHash ||
+		closing && (meta.Revision != 1 || meta.FormulaID != "close") || !closing && (meta.Revision != 2 || meta.FormulaID != "D-02") {
+		return DeltaProjection{}, ErrInvalidDeltaPlan
+	}
+	positions := plan.Snapshot().Positions()
+	for _, target := range plan.Targets() {
+		flat := positions[target.Symbol]
+		if closing {
+			flat = target.Quantity
+		}
+		if cmp, err := flat.Cmp(model.Zero()); err != nil || cmp != 0 {
+			return DeltaProjection{}, ErrInvalidDeltaPlan
+		}
+	}
+	return projectDeltas(symbols, plan, rules)
+}
+
+// projectDeltas применяет общие ограничения инструмента к проверенной фазе плана.
+func projectDeltas(symbols []string, plan model.TradePlan, rules map[string]MarketDeltaRules) (DeltaProjection, error) {
+	canonical, err := config.CanonicalSymbols(symbols)
+	if err != nil || plan.Hash() == "" {
 		return DeltaProjection{}, ErrInvalidDeltaPlan
 	}
 	snapshot, targets := plan.Snapshot(), plan.Targets()

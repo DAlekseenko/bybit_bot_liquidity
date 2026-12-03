@@ -69,6 +69,11 @@ func MaxDrawdown(points []EquityPoint, step time.Duration, adjusted bool) (Drawd
 			return Drawdown{Reason: "gap after " + points[i-1].At.UTC().Format(time.RFC3339)}, nil
 		}
 	}
+	return drawdownValues(points, values)
+}
+
+// drawdownValues считает просадку в порядке наблюдений уже проверенного ряда.
+func drawdownValues(points []EquityPoint, values []model.Decimal) (Drawdown, error) {
 	best := Drawdown{Available: true, PeakAt: points[0].At.UTC(), TroughAt: points[0].At.UTC(),
 		PeakUSDT: values[0], TroughUSDT: values[0], AmountUSDT: model.Zero(), Ratio: model.Zero()}
 	peak, peakAt := values[0], points[0].At.UTC()

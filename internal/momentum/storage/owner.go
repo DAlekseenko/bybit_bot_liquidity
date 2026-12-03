@@ -147,17 +147,20 @@ func (o *ExecutionOwner) Release(ctx context.Context, now time.Time) error {
 	if o.lost {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(o.markLost(true), err)
+	}
 	if o.reconcile {
 		o.markLost(false)
 		return nil
 	}
-	_, err := o.conn.ExecContext(ctx, `UPDATE momentum.execution_owner_sessions
+	res, err := o.conn.ExecContext(ctx, `UPDATE momentum.execution_owner_sessions
  SET last_seen_at=greatest(last_seen_at,$2), ended_at=greatest(last_seen_at,$2), end_reason='CLEAN_SHUTDOWN'
  WHERE session_id=$1 AND ended_at IS NULL`, o.id.SessionID, now.UTC())
-	o.markLost(true)
-	if err != nil {
-		return errors.Join(ErrOwner, ErrOwnerLost, ctx.Err())
+	if n, err := rowsAffected(res, err); err != nil || n != 1 {
+		return errors.Join(o.markLost(true), ctx.Err(), err)
 	}
+	o.markLost(false)
 	return nil
 }
 
@@ -184,17 +187,24 @@ func (o *ExecutionOwner) checkLocked(ctx context.Context) error {
 
 // markLost навсегда запрещает отправку, закрывает Done и уничтожает соединение
 // (lock не возвращается в пул). record=true фиксирует LOCK_LOST для ещё
-// активной сессии через пул.
+// активной сессии до освобождения lock, при потере соединения — через пул.
 func (o *ExecutionOwner) markLost(record bool) error {
 	if !o.lost {
 		o.lost = true
 		close(o.done)
+		const recordLoss = `UPDATE momentum.execution_owner_sessions
+ SET ended_at=last_seen_at, end_reason='LOCK_LOST' WHERE session_id=$1 AND ended_at IS NULL`
+		if record {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := o.conn.ExecContext(ctx, recordLoss, o.id.SessionID)
+			cancel()
+			record = err != nil
+		}
 		discardConn(o.conn)
 		if record {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = o.db.ExecContext(ctx, `UPDATE momentum.execution_owner_sessions
- SET ended_at=last_seen_at, end_reason='LOCK_LOST' WHERE session_id=$1 AND ended_at IS NULL`, o.id.SessionID)
+			_, _ = o.db.ExecContext(ctx, recordLoss, o.id.SessionID)
 		}
 	}
 	return errors.Join(ErrOwner, ErrOwnerLost)

@@ -14,6 +14,8 @@ import (
 // ExecutionRecord — одно исполнение; Fill заполнен только для сделок (Trade, AdlTrade, BustTrade).
 type ExecutionRecord struct {
 	OrderID, OrderLinkID, ExecType string
+	ExecutionID, Symbol            string
+	At                             time.Time
 	Fill                           model.ConfirmedFill
 	IsTrade                        bool
 }
@@ -36,10 +38,7 @@ type HistoryPage[T any] struct {
 // MomentumExecutions читает страницу исполнений linear по символу за включающее окно.
 func (c *Client) MomentumExecutions(ctx context.Context, symbol string, window HistoryWindow) (HistoryPage[ExecutionRecord], error) {
 	var page HistoryPage[ExecutionRecord]
-	var result struct {
-		List   *[]executionItem `json:"list"`
-		Cursor string           `json:"nextPageCursor"`
-	}
+	var result momentumPage[executionItem]
 	query, err := historyQuery(window, "symbol", symbol, "100")
 	// Fill хранит комиссию в USDT, поэтому принимаются только USDT-settled контракты (XXXUSDT).
 	if err != nil || validateSymbol(symbol) != nil || !strings.HasSuffix(symbol, "USDT") || len(symbol) <= 4 {
@@ -49,10 +48,10 @@ func (c *Client) MomentumExecutions(ctx context.Context, symbol string, window H
 	if err != nil {
 		return page, err
 	}
-	if result.List == nil {
-		return page, fmt.Errorf("%w: /v5/execution/list list is missing", ErrHistoryData)
+	if result.List == nil || result.NextPageCursor == nil || (result.Category != "" && result.Category != linearCategory) {
+		return page, fmt.Errorf("%w: /v5/execution/list incomplete page", ErrHistoryData)
 	}
-	page.Items, page.NextCursor, page.ServerTime = make([]ExecutionRecord, 0, len(*result.List)), result.Cursor, server
+	page.Items, page.NextCursor, page.ServerTime = make([]ExecutionRecord, 0, len(*result.List)), *result.NextPageCursor, server
 	for _, it := range *result.List {
 		record, err := it.record(symbol, window)
 		if err != nil {
@@ -66,10 +65,7 @@ func (c *Client) MomentumExecutions(ctx context.Context, symbol string, window H
 // MomentumTransactions читает страницу transaction log UNIFIED/linear за включающее окно.
 func (c *Client) MomentumTransactions(ctx context.Context, window HistoryWindow) (HistoryPage[TransactionRecord], error) {
 	var page HistoryPage[TransactionRecord]
-	var result struct {
-		List   *[]transactionItem `json:"list"`
-		Cursor string             `json:"nextPageCursor"`
-	}
+	var result momentumPage[transactionItem]
 	query, err := historyQuery(window, "accountType", "UNIFIED", "50")
 	if err != nil {
 		return page, err
@@ -79,10 +75,10 @@ func (c *Client) MomentumTransactions(ctx context.Context, window HistoryWindow)
 	if err != nil {
 		return page, err
 	}
-	if result.List == nil {
-		return page, fmt.Errorf("%w: /v5/account/transaction-log list is missing", ErrHistoryData)
+	if result.List == nil || result.NextPageCursor == nil || (result.Category != "" && result.Category != linearCategory) {
+		return page, fmt.Errorf("%w: /v5/account/transaction-log incomplete page", ErrHistoryData)
 	}
-	page.Items, page.NextCursor, page.ServerTime = make([]TransactionRecord, 0, len(*result.List)), result.Cursor, server
+	page.Items, page.NextCursor, page.ServerTime = make([]TransactionRecord, 0, len(*result.List)), *result.NextPageCursor, server
 	for _, it := range *result.List {
 		at, err := historyTime(it.TransactionTime, window)
 		values, vErr := decimals(it.CashFlow, it.Funding, it.Fee, it.Change)
@@ -146,7 +142,8 @@ func (it executionItem) record(symbol string, w HistoryWindow) (ExecutionRecord,
 	if err != nil || it.Symbol != symbol || it.ExecID == "" || it.OrderID == "" || it.ExecType == "" {
 		return ExecutionRecord{}, fmt.Errorf("%w: execution", ErrHistoryData)
 	}
-	record := ExecutionRecord{OrderID: it.OrderID, OrderLinkID: it.OrderLinkID, ExecType: it.ExecType}
+	record := ExecutionRecord{OrderID: it.OrderID, OrderLinkID: it.OrderLinkID, ExecType: it.ExecType,
+		ExecutionID: it.ExecID, Symbol: it.Symbol, At: at}
 	switch it.ExecType {
 	case "Trade", "AdlTrade", "BustTrade":
 	default:
