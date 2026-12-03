@@ -34,6 +34,7 @@ type PreparedBaselineCycle struct {
 	Cutoff         AccountingResult
 	Plan           model.TradePlan
 	Projection     planner.DeltaProjection
+	resetActive    map[string]bool
 }
 
 type baselineReplayIdentity struct {
@@ -43,6 +44,14 @@ type baselineReplayIdentity struct {
 
 // PrepareBaselineCycle связывает D-07 accounting с замороженным D-01 планом.
 func PrepareBaselineCycle(input BaselineCycleInput) (PreparedBaselineCycle, error) {
+	if input.Config.Values().Profile != "baseline_delta_1x" {
+		return PreparedBaselineCycle{}, ErrBaselineCycle
+	}
+	return prepareReplayCycle(input)
+}
+
+// prepareReplayCycle связывает общий cutoff с первой ревизией выбранного профиля.
+func prepareReplayCycle(input BaselineCycleInput) (PreparedBaselineCycle, error) {
 	cfg := input.Config.Values()
 	_, modelHash, err := input.Model.Snapshot()
 	if err != nil {
@@ -94,7 +103,15 @@ func PrepareBaselineCycle(input BaselineCycleInput) (PreparedBaselineCycle, erro
 	if err != nil {
 		return PreparedBaselineCycle{}, errors.Join(ErrBaselineCycle, err)
 	}
-	targets, err := planner.BaselineTargets(cfg.Symbols, snapshot, active, steps, parameters.FeeRate)
+	var targets []model.Target
+	formula := "D-01"
+	var resetActive map[string]bool
+	if cfg.Profile == "isolated_weekly_reset" {
+		formula, resetActive = "close", active
+		targets, err = planner.ResetCloseTargets(cfg.Symbols, snapshot)
+	} else {
+		targets, err = planner.BaselineTargets(cfg.Symbols, snapshot, active, steps, parameters.FeeRate)
+	}
 	if err != nil {
 		return PreparedBaselineCycle{}, errors.Join(ErrBaselineCycle, err)
 	}
@@ -102,17 +119,22 @@ func PrepareBaselineCycle(input BaselineCycleInput) (PreparedBaselineCycle, erro
 		Snapshot: snapshot, Targets: targets,
 		Metadata: model.PlanMetadata{
 			StrategyID: cfg.StrategyID, RunID: cycleID, ProfileID: cfg.Profile, ModelID: cfg.ModelID,
-			FormulaID: "D-01", ConfigHash: configHash, ScheduledAt: accounting.AsOf, EquityCutoffAt: accounting.AsOf, Revision: 1,
+			FormulaID: formula, ConfigHash: configHash, ScheduledAt: accounting.AsOf, EquityCutoffAt: accounting.AsOf, Revision: 1,
 		},
 	})
 	if err != nil {
 		return PreparedBaselineCycle{}, errors.Join(ErrBaselineCycle, err)
 	}
-	projection, err := planner.ProjectBaselineDeltas(cfg.Symbols, plan, parameters.Rules)
+	var projection planner.DeltaProjection
+	if resetActive == nil {
+		projection, err = planner.ProjectBaselineDeltas(cfg.Symbols, plan, parameters.Rules)
+	} else {
+		projection, err = planner.ProjectResetDeltas(cfg.Symbols, plan, "", parameters.Rules)
+	}
 	if err != nil {
 		return PreparedBaselineCycle{}, errors.Join(ErrBaselineCycle, err)
 	}
-	return PreparedBaselineCycle{RunID: runID, CycleID: cycleID, Cutoff: accounting, Plan: plan, Projection: projection}, nil
+	return PreparedBaselineCycle{RunID: runID, CycleID: cycleID, Cutoff: accounting, Plan: plan, Projection: projection, resetActive: resetActive}, nil
 }
 
 // validBaselineCycleTime проверяет диапазон, onboarding и номинальную неделю.

@@ -97,6 +97,9 @@ func BuildReplayBundle(input BaselineReplayInput, result BaselineReplayResult, a
 		ExpectedFundingCoverage: "unknown", HistoricalMargin: "unavailable", Liquidation: "unavailable", EquityStop: "disabled",
 		Counts: journal.Counts(),
 	}
+	if cfg.Profile == "isolated_weekly_reset" {
+		manifest.AdmissionPolicyRevision = "d02-post-close-next-open/v1"
+	}
 	runRaw, err := json.Marshal(manifest)
 	if err != nil {
 		return ReplayBundle{}, errors.Join(ErrReplayBundle, err)
