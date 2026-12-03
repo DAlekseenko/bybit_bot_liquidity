@@ -48,7 +48,7 @@ docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env do
 
 `down -v` удаляет volume базы безвозвратно — только для одноразовых проверок.
 Для smoke используйте отдельное имя проекта (`-p momentum-smoke`), чтобы не
-задеть рабочий volume. Резервное копирование и восстановление — CM-058.
+задеть рабочий volume. Копирование и проверка восстановления описаны в [RECOVERY.md](RECOVERY.md).
 
 ### Обновление образов
 
