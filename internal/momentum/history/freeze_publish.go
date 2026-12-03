@@ -24,6 +24,7 @@ func WriteFrozenHistory(ctx context.Context, output string, bundle FrozenHistory
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	output = filepath.Clean(output)
 	sum := sha256.Sum256(bundle.Manifest)
 	if hex.EncodeToString(sum[:]) != bundle.SHA256 {
 		return ErrFreezePublication

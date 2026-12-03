@@ -32,7 +32,7 @@ func TestFreezeDatasetCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := filepath.Join(root, "frozen")
-	args := []string{"freeze-dataset", "-environment", "testnet", "-dataset", "cli-freeze", "-symbols", "ETHUSDT,HYPEUSDT,BTCUSDT", "-start", "2026-10-01T00:00:00Z", "-end", "2026-10-03T00:00:00Z", "-loaded-at", "2026-10-04T00:00:00Z", "-assumptions", source, "-assumptions-format", "model/fixture-v1", "-output", output, "-timeout", "30s"}
+	args := []string{"freeze-dataset", "-environment", "testnet", "-dataset", "cli-freeze", "-symbols", "ETHUSDT,HYPEUSDT,BTCUSDT", "-start", "2026-10-01T00:00:00Z", "-end", "2026-10-03T00:00:00Z", "-loaded-at", "2026-10-04T00:00:00Z", "-assumptions", source, "-assumptions-format", "model/fixture-v1", "-output", output + string(os.PathSeparator), "-timeout", "30s"}
 	type result struct {
 		stdout string
 		err    error
@@ -59,6 +59,7 @@ func TestFreezeDatasetCLI(t *testing.T) {
 	if err != nil || len(frozen.Manifest.Streams) != 15 {
 		t.Fatal("load frozen", err)
 	}
+	args[18] = output
 	var out bytes.Buffer
 	if err := run(args, &out, rejectedTransport{t}); err != nil || strings.TrimSpace(out.String()) != selector.SHA256 {
 		t.Fatalf("idempotence: %q %v", out.String(), err)
