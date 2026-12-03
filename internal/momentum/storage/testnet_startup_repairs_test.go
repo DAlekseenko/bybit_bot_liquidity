@@ -82,17 +82,18 @@ func TestTestnetStartupRepairs(t *testing.T) {
 			}
 			migrationResult(t, err, want)
 			query := "SELECT state FROM momentum.order_intents WHERE order_link_id='cm-intent'"
-			if mode == "closed-old-plan" {
+			switch mode {
+			case "closed-old-plan":
 				migrationValue(t, db, query, "CANCELLED")
 				migrationValue(t, db, "SELECT count(*) FROM momentum.fills", "1")
 				migrationValue(t, db, "SELECT count(*) FROM momentum.ledger_entries", "2")
-			} else if mode == "commit" || mode == "committed-no-response" {
+			case "commit", "committed-no-response":
 				migrationValue(t, db, query, "PARTIALLY_FILLED")
 				migrationValue(t, db, "SELECT count(*) FROM momentum.fills", "1")
 				migrationValue(t, db, "SELECT string_agg(kind,',' ORDER BY kind) FROM momentum.ledger_entries", "FEE,FILL")
 				migrationResult(t, ApplyTestnetStartupRepairs(ctx, db, owner, p, repairs), ErrTestnetRepairsStale)
 				migrationValue(t, db, "SELECT count(*) FROM momentum.ledger_entries", "2")
-			} else {
+			default:
 				migrationValue(t, db, query, "SENT")
 				migrationValue(t, db, "SELECT count(*) FROM momentum.fills", "0")
 				migrationValue(t, db, "SELECT count(*) FROM momentum.ledger_entries", "0")
