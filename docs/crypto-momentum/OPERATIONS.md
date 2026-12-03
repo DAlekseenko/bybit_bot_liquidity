@@ -13,7 +13,7 @@ volumes и данные не используются:
 | --- | --- |
 | `Dockerfile.momentum` | Сборка `cmd/momentum`; базовые образы закреплены по digest, итоговый образ distroless nonroot (UID 65532) |
 | `Dockerfile.momentum.dockerignore` | В контекст сборки попадают только `go.mod`, `go.sum`, `cmd/`, `internal/`, `configs/`; `data/`, `dist/` и `.env` исключены |
-| `ops/docker-compose.momentum.yml` | Сервисы `postgres` и `momentum` |
+| `ops/docker-compose.momentum.yml` | Сервисы `postgres`, публичный сбор `momentum` и виртуальный цикл `paper` |
 | `ops/momentum.env.example` | Пример env; рабочий `ops/momentum.env` в Git не попадает |
 
 Свойства:
@@ -55,6 +55,25 @@ docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env do
 Digest базовых образов меняется отдельным PR: обновить `FROM` и образ
 `postgres`, собрать образ и повторить smoke. Мажорная версия PostgreSQL на
 существующем volume не обновляется без резервной копии и плана миграции.
+
+## Недельный Paper-цикл в Compose
+
+Укажите в `ops/momentum.env` виртуальный счёт `MOMENTUM_PAPER_ACCOUNT`
+с префиксом `paper/` и абсолютный путь `MOMENTUM_PAPER_INPUT_DIR` к каталогу
+с файлами `config.yaml` и `profile.json`. Каталог контейнер читает под UID 65532.
+Для недельного цикла в конфигурации нужны `mode: paper` и `start_policy: next_monday`.
+Канонический `profile.json` содержит параметры симуляции и расписание funding.
+В `model_id` конфигурации укажите SHA-256 канонической модели.
+
+```sh
+docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env --profile paper up -d --build paper
+docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env --profile paper exec paper /usr/local/bin/momentum paper status -config /run/momentum-paper/config.yaml -account paper/demo
+```
+
+В команде статуса замените `paper/demo` выбранным счётом. Paper сам применяет
+миграции, регистрирует владельца и использует публичные рыночные данные для
+виртуальных исполнений. После остановки и повторного запуска с тем же проектом
+Compose, счётом и входными файлами Paper продолжит работу с сохранённого тома.
 
 ## Локальные команды оператора paper
 
