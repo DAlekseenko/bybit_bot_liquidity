@@ -35,6 +35,7 @@ type BaselineReplayCycle struct {
 	Prepared PreparedBaselineCycle
 	Batch    BaselineFillBatchResult
 	PostFill AccountingResult
+	Opening  *ResetPhaseExecution
 }
 
 // BaselineReplayPoint содержит ровно один тип результата временной точки.
@@ -88,7 +89,7 @@ func replayBaselineTimeline(
 				Dataset: input.Dataset, Start: start, End: end, At: out.At, Kind: kind,
 				WalletUSDT: wallet, Positions: positions, Marks: marks, Funding: point.Funding,
 			}
-			prepared, err := PrepareBaselineCycle(cycleInput)
+			prepared, err := prepareReplayCycle(cycleInput)
 			if err != nil {
 				return failBaselineReplay(err)
 			}
@@ -98,22 +99,46 @@ func replayBaselineTimeline(
 			if err := ctx.Err(); err != nil {
 				return failBaselineReplay(err)
 			}
-			batch, err := ApplyZeroSlipBaselineCycle(cycleInput, prepared, point.Market.TradeOpens)
+			var batch BaselineFillBatchResult
+			var opening *ResetPhaseExecution
+			if cfg.Profile == "isolated_weekly_reset" {
+				prices := map[string]model.Decimal{}
+				for _, ref := range point.Market.TradeOpens {
+					if _, ok := prices[ref.Symbol]; ok {
+						return failBaselineReplay(ErrResetCloseEvidence)
+					}
+					prices[ref.Symbol] = ref.Price
+				}
+				reset, executeErr := ExecuteResetCycle(ResetExecutionInput{
+					ClosePlan: prepared.Plan, WalletUSDT: prepared.Cutoff.WalletUSDT, Positions: positions,
+					NextOpens: prices, Active: prepared.resetActive, Rules: parameters.Rules, FeeRate: parameters.FeeRate, Leverage: cfg.Leverage,
+				})
+				if executeErr != nil {
+					return failBaselineReplay(executeErr)
+				}
+				batch, opening = reset.Close.Batch, &reset.Open
+			} else {
+				batch, err = ApplyZeroSlipBaselineCycle(cycleInput, prepared, point.Market.TradeOpens)
+			}
 			if err != nil {
 				return failBaselineReplay(err)
 			}
 			if err := ctx.Err(); err != nil {
 				return failBaselineReplay(err)
 			}
+			finalBatch := batch
+			if opening != nil {
+				finalBatch = opening.Batch
+			}
 			post, err := ProjectAccountingStep(AccountingInput{Symbols: cfg.Symbols,
-				AsOf: out.At, MarkMaxAge: parameters.MarkMaxAge, WalletUSDT: batch.WalletUSDT,
-				Positions: batch.Positions, Marks: marks,
+				AsOf: out.At, MarkMaxAge: parameters.MarkMaxAge, WalletUSDT: finalBatch.WalletUSDT,
+				Positions: finalBatch.Positions, Marks: marks,
 			})
 			if err != nil {
 				return failBaselineReplay(err)
 			}
-			out.Cycle = &BaselineReplayCycle{Prepared: prepared, Batch: batch, PostFill: post}
-			wallet, positions = batch.WalletUSDT, batch.Positions
+			out.Cycle = &BaselineReplayCycle{Prepared: prepared, Batch: batch, PostFill: post, Opening: opening}
+			wallet, positions = finalBatch.WalletUSDT, finalBatch.Positions
 		} else {
 			if out.Terminal && (point.NominalWeekly || len(point.Funding) != 0 || len(point.Market.TradeOpens) != 0) {
 				return failBaselineReplay(nil)

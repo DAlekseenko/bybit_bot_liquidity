@@ -137,11 +137,29 @@ func EncodeReplayJournal(result BaselineReplayResult) (EncodedReplayJournal, err
 		if cycle.Prepared.CycleID != baselineIdentity([]string{"momentum/baseline-cycle/v1", id.RunID, kind, journalTime(point.At)}) {
 			return EncodedReplayJournal{}, ErrReplayJournal
 		}
-		if len(cycle.Batch.Positions) != len(symbols) || !sameApplyDecimal(cycle.Batch.WalletUSDT, cycle.PostFill.WalletUSDT) {
+		finalPlan, finalBatch := cycle.Prepared.Plan, cycle.Batch
+		if (finalPlan.Metadata().ProfileID == "isolated_weekly_reset") != (cycle.Opening != nil) {
+			return EncodedReplayJournal{}, ErrReplayJournal
+		}
+		if open := cycle.Opening; open != nil {
+			expected := finalPlan.Metadata()
+			expected.Revision, expected.PreviousHash, expected.FormulaID = 2, finalPlan.Hash(), "D-02"
+			if open.Plan.Metadata() != expected || !sameApplyDecimal(open.Plan.Snapshot().Equity(), cycle.Batch.WalletUSDT) {
+				return EncodedReplayJournal{}, ErrReplayJournal
+			}
+			for _, symbol := range symbols {
+				pos := cycle.Batch.Positions[symbol]
+				if !sameApplyDecimal(pos.Quantity, model.Zero()) || !sameApplyDecimal(pos.CostBasisUSDT, model.Zero()) {
+					return EncodedReplayJournal{}, ErrReplayJournal
+				}
+			}
+			finalPlan, finalBatch = open.Plan, open.Batch
+		}
+		if len(finalBatch.Positions) != len(symbols) || !sameApplyDecimal(finalBatch.WalletUSDT, cycle.PostFill.WalletUSDT) {
 			return EncodedReplayJournal{}, ErrReplayJournal
 		}
 		for _, valuation := range cycle.PostFill.Valuations {
-			position, exists := cycle.Batch.Positions[valuation.Mark.Symbol]
+			position, exists := finalBatch.Positions[valuation.Mark.Symbol]
 			if !exists || !sameApplyDecimal(position.Quantity, valuation.Position.Quantity) || !sameApplyDecimal(position.CostBasisUSDT, valuation.Position.CostBasisUSDT) {
 				return EncodedReplayJournal{}, ErrReplayJournal
 			}
@@ -154,7 +172,16 @@ func EncodeReplayJournal(result BaselineReplayResult) (EncodedReplayJournal, err
 		if err != nil {
 			return EncodedReplayJournal{}, err
 		}
-		post, err := ProjectAccountingJournalSegment(id.RunID, cycle.Prepared.CycleID, cycle.Prepared.Plan.Hash(), "posttrade", cycle.PostFill, symbols)
+		if open := cycle.Opening; open != nil {
+			prepared := cycle.Prepared
+			prepared.Plan, prepared.Projection = open.Plan, open.Projection
+			second, err := journalCycleRows(id.RunID, kind, point.At, prepared, open.Batch)
+			if err != nil {
+				return EncodedReplayJournal{}, err
+			}
+			operations = append(operations, second...)
+		}
+		post, err := ProjectAccountingJournalSegment(id.RunID, cycle.Prepared.CycleID, finalPlan.Hash(), "posttrade", cycle.PostFill, symbols)
 		if err != nil {
 			return EncodedReplayJournal{}, err
 		}
@@ -174,7 +201,7 @@ func EncodeReplayJournal(result BaselineReplayResult) (EncodedReplayJournal, err
 			counts.FundingAssessmentCount++
 		case row.Fill != nil:
 			counts.SimulatedFillCount++
-		case row.Plan != nil:
+		case row.Plan != nil && row.Role == "plan":
 			counts.CycleCount++
 		case row.Accounting != nil:
 			counts.EquitySampleCount++
@@ -224,7 +251,11 @@ func journalCycleRows(run, kind string, at time.Time, prepared PreparedBaselineC
 		Payload: payload, RequiresReductionConfirmation: prepared.Projection.RequiresReductionConfirmation(),
 		Deltas: encoded, Status: "complete",
 	}
-	rows := []journalRow{{journalAccountingRow: journalAccountingRow{ID: baselineIdentity([]string{run, "plan", prepared.CycleID}), At: journalTime(at), Role: "plan", CycleID: prepared.CycleID, PlanHash: prepared.Plan.Hash()}, Plan: plan}}
+	planRole := "plan"
+	if meta.ProfileID == "isolated_weekly_reset" && meta.Revision == 2 {
+		planRole = "opening_plan"
+	}
+	rows := []journalRow{{journalAccountingRow: journalAccountingRow{ID: baselineIdentity([]string{run, planRole, prepared.CycleID}), At: journalTime(at), Role: planRole, CycleID: prepared.CycleID, PlanHash: prepared.Plan.Hash()}, Plan: plan}}
 	for i, p := range batch.Postings {
 		d, f := deltas[i], p.Fill
 		side, role := model.FillBuy, "increase"
@@ -232,6 +263,9 @@ func journalCycleRows(run, kind string, at time.Time, prepared PreparedBaselineC
 			side, role = model.FillSell, "reduce"
 		}
 		expectedID := baselineIdentity([]string{"momentum/baseline-zero-slip-fill/v1", run, prepared.CycleID, prepared.Plan.Hash(), role, f.Symbol})
+		if meta.ProfileID == "isolated_weekly_reset" {
+			expectedID = baselineIdentity([]string{"momentum/reset-next-open-fill/v1", meta.RunID, prepared.Plan.Hash(), f.Symbol})
+		}
 		if f.ExecutionID != expectedID || !f.ExecutedAt.Equal(at) || f.Symbol != d.Symbol || f.Side != side || !sameApplyDecimal(f.Quantity, d.CandidateQty) {
 			return nil, ErrReplayJournal
 		}

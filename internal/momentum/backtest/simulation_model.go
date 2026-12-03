@@ -62,7 +62,7 @@ type simulationWire struct {
 // NewSimulationModel проверяет входы и создаёт неизменяемый снимок модели.
 func NewSimulationModel(cfg config.Config, dataset data.ManifestInput, parameters SimulationParameters) (SimulationModel, error) {
 	v := cfg.Values()
-	if v.SchemaVersion != 1 || v.Mode != "backtest" || v.Profile != "baseline_delta_1x" || v.Leverage != 1 || v.DataSource.Kind != "frozen_dataset" {
+	if v.SchemaVersion != 1 || v.Mode != "backtest" || v.Profile != "isolated_weekly_reset" && (v.Profile != "baseline_delta_1x" || v.Leverage != 1) || v.DataSource.Kind != "frozen_dataset" {
 		return SimulationModel{}, ErrSimulationModel
 	}
 	symbols, err := config.CanonicalSymbols(v.Symbols)
@@ -82,7 +82,7 @@ func NewSimulationModel(cfg config.Config, dataset data.ManifestInput, parameter
 		return SimulationModel{}, ErrSimulationModel
 	}
 	slippage, err := canonicalNonnegative(parameters.SlippageRate)
-	if err != nil || parameters.MarkMaxAge <= 0 || len(parameters.Rules) != len(symbols) {
+	if err != nil || v.Profile == "isolated_weekly_reset" && slippage != "0" || parameters.MarkMaxAge <= 0 || len(parameters.Rules) != len(symbols) {
 		return SimulationModel{}, ErrSimulationModel
 	}
 	wire := simulationWire{

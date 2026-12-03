@@ -26,6 +26,12 @@ import (
 // cliFixture записывает самодостаточные canonical входы без абсолютных source путей.
 func cliFixture(t *testing.T) ([]string, config.Config, data.ManifestInput, []byte) {
 	t.Helper()
+	return profileCLIFixture(t, false, false)
+}
+
+// profileCLIFixture строит исходный baseline либо двухцикловый reset через границу недели.
+func profileCLIFixture(t *testing.T, reset, missingClose bool) ([]string, config.Config, data.ManifestInput, []byte) {
+	t.Helper()
 	root := t.TempDir()
 	source := data.ManifestSource{Environment: "testnet", DatasetID: "cli", Source: "bybit_v5", Category: "linear"}
 	start := time.Date(2025, 7, 7, 0, 0, 0, 0, time.UTC)
@@ -50,7 +56,11 @@ func cliFixture(t *testing.T) ([]string, config.Config, data.ManifestInput, []by
 			case "mark":
 				endpoint, format = "https://api-testnet.bybit.com/v5/market/mark-price-kline", "momentum/mark-price-content/v1"
 				rows := []model.MarkPriceCandle{}
-				for _, at := range []time.Time{start.Add(-time.Hour), start} {
+				times := []time.Time{start.Add(-time.Hour), start}
+				if reset {
+					times = append([]time.Time{start.Add(-2 * time.Hour)}, times...)
+				}
+				for _, at := range times {
 					rows = append(rows, model.MarkPriceCandle{OpenTime: at, Open: one, High: one, Low: one, Close: one, Confirmed: true})
 				}
 				raw, hash, err = data.EncodeMarkPriceContent(data.MarkPriceContentInput{Environment: source.Environment, DatasetID: source.DatasetID, Source: source.Source, Category: source.Category, Symbol: symbol, IntervalCode: interval, Endpoint: endpoint, Start: streamRange.Start, End: streamRange.End, Rows: rows})
@@ -59,6 +69,15 @@ func cliFixture(t *testing.T) ([]string, config.Config, data.ManifestInput, []by
 				raw, hash, err = data.EncodeFundingContent(data.FundingContentInput{Environment: source.Environment, DatasetID: source.DatasetID, Source: source.Source, Category: source.Category, Symbol: symbol, Endpoint: endpoint, Start: span.Start, End: span.End, Events: []model.FundingEvent{{FundingTime: start, Rate: model.Zero()}}})
 			default:
 				rows := []data.TradeCandleContentRow{{OpenTime: start, Open: one, High: one, Low: one, Close: one, Volume: model.Zero(), Confirmed: true}}
+				if reset && kind == "trade" {
+					if missingClose {
+						rows = nil
+					} else {
+						two, _ := model.ParsePrice("2")
+						rows[0].Open, rows[0].High, rows[0].Low, rows[0].Close = two, two, two, two
+					}
+					rows = append([]data.TradeCandleContentRow{{OpenTime: start.Add(-time.Hour), Open: one, High: one, Low: one, Close: one, Volume: model.Zero(), Confirmed: true}}, rows...)
+				}
 				if kind == "daily" {
 					interval, rows = "D", nil
 					streamRange.End = start
@@ -103,6 +122,11 @@ data_source:
   dataset_id: cli
   manifest_sha256: %s
 `, manifestHash)
+	fee := model.Zero()
+	if reset {
+		yaml = strings.ReplaceAll(strings.ReplaceAll(yaml, "baseline_delta_1x", "isolated_weekly_reset"), "next_monday", "now")
+		fee, _ = model.ParseRate("0.01")
+	}
 	cfg, err := config.Parse([]byte(yaml))
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +136,7 @@ data_source:
 	for _, symbol := range cfg.Values().Symbols {
 		rules[symbol] = planner.MarketDeltaRules{QtyStep: one, MinQty: one, MaxMarketQty: maximum, MinIncreaseNotional: model.Zero()}
 	}
-	simulation, err := backtest.NewSimulationModel(cfg, manifest, backtest.SimulationParameters{FeeRate: model.Zero(), SlippageRate: model.Zero(), MarkMaxAge: time.Hour, Rules: rules})
+	simulation, err := backtest.NewSimulationModel(cfg, manifest, backtest.SimulationParameters{FeeRate: fee, SlippageRate: model.Zero(), MarkMaxAge: time.Hour, Rules: rules})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +154,9 @@ data_source:
 		}
 	}
 	args := []string{"-config", filepath.Join(root, "config.yaml"), "-dataset", root, "-model", filepath.Join(root, "model.json"), "-start", "2025-07-07T00:00:00Z", "-end", "2025-07-07T01:00:00Z", "-output", filepath.Join(root, "output"), "-approval", "g10-owner-offline-scenario-v1"}
+	if reset {
+		args[7] = start.Add(-time.Hour).Format(time.RFC3339)
+	}
 	return args, cfg, manifest, modelBytes
 }
 
@@ -293,5 +320,94 @@ func TestBacktestOutputFailure(t *testing.T) {
 	}
 	if err := runBacktest(context.Background(), args, io.Discard); err == nil {
 		t.Fatal("paper config accepted")
+	}
+}
+
+// TestBacktestWeeklyReset проверяет штатный CLI, связь ревизий и расходы двух модельных циклов.
+func TestBacktestWeeklyReset(t *testing.T) {
+	args, _, _, _ := profileCLIFixture(t, true, false)
+	first := args[11]
+	var runID bytes.Buffer
+	for i := range 2 {
+		var out bytes.Buffer
+		if err := run(append([]string{"backtest"}, args...), &out, rejectedTransport{t}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			runID.Write(out.Bytes())
+			args[11] += "-replay"
+		} else if out.String() != runID.String() {
+			t.Fatal("нестабильная идентичность")
+		}
+	}
+	read := func(dir, name string) []byte {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if !bytes.Equal(read(first, "SHA256SUMS"), read(args[11], "SHA256SUMS")) {
+		t.Fatal("изменился replay bundle")
+	}
+	var manifest struct {
+		Policy string                       `json:"admission_policy_revision"`
+		Counts backtest.ReplayJournalCounts `json:"counts"`
+	}
+	if err := json.Unmarshal(read(first, "run.json"), &manifest); err != nil || manifest.Policy != "d02-post-close-next-open/v1" || manifest.Counts.CycleCount != 2 || manifest.Counts.SimulatedFillCount != 9 {
+		t.Fatalf("manifest %+v err %v", manifest, err)
+	}
+	type amount struct{ Numerator, Denominator string }
+	var journal struct {
+		Rows []struct {
+			Role, PlanHash string
+			Plan           *struct {
+				Payload              []byte
+				FeesUSDT, WalletUSDT amount
+			}
+		}
+	}
+	if err := json.Unmarshal(read(first, "journal.json"), &journal); err != nil {
+		t.Fatal(err)
+	}
+	var previous string
+	var phase int
+	want := []struct{ wallet, fee amount }{{amount{"10000", "1"}, amount{"0", "1"}}, {amount{"990199", "100"}, amount{"9801", "100"}}, {amount{"1950697", "100"}, amount{"9801", "50"}}, {amount{"77263", "4"}, amount{"9561", "50"}}}
+	for _, row := range journal.Rows {
+		if row.Plan == nil {
+			continue
+		}
+		plan, err := model.DecodeTradePlan(row.Plan.Payload)
+		if err != nil || plan.Hash() != row.PlanHash || phase >= len(want) || row.Plan.WalletUSDT != want[phase].wallet || row.Plan.FeesUSDT != want[phase].fee {
+			t.Fatalf("фаза %d %+v %v", phase, row.Plan, err)
+		}
+		if phase%2 == 0 {
+			if row.Role != "plan" || plan.Metadata().Revision != 1 {
+				t.Fatal("пропущено закрытие")
+			}
+			previous = plan.Hash()
+		} else {
+			if row.Role != "opening_plan" || plan.Metadata().PreviousHash != previous || plan.Metadata().Revision != 2 {
+				t.Fatal("несвязанный opening")
+			}
+			if phase == 3 {
+				n, d, err := plan.Snapshot().Equity().CanonicalRatio()
+				if err != nil || n != "1950697" || d != "100" {
+					t.Fatalf("post-close equity %s/%s", n, d)
+				}
+			}
+		}
+		phase++
+	}
+	if phase != 4 {
+		t.Fatalf("получено фаз %d", phase)
+	}
+	bad, _, _, _ := profileCLIFixture(t, true, true)
+	if err := run(append([]string{"backtest"}, bad...), io.Discard, rejectedTransport{t}); err == nil {
+		t.Fatal("пропущенная цена закрытия принята")
+	}
+	if _, err := os.Stat(bad[11]); !os.IsNotExist(err) {
+		t.Fatalf("опубликован неполный результат: %v", err)
 	}
 }
