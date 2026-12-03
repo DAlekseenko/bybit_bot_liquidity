@@ -151,7 +151,11 @@ func prepareCycle(in CycleInput) (PreparedCycle, error) {
 			return PreparedCycle{}, ErrPaperCycle
 		}
 	}
-	batch, err := SimulateBaselineFills(FillInput{Symbols: v.Symbols, Plan: d.Plan, Rules: in.Profile.Parameters.Rules, WalletUSDT: d.Cutoff.WalletUSDT, Positions: d.Cutoff.Positions, ReferencePrices: snapshot.Prices(), FeeRate: in.Profile.Parameters.FeeRate, SlippageRate: in.Profile.Parameters.SlippageRate, Admission: in.Admission})
+	simulate := SimulateBaselineFills
+	if v.Profile == "isolated_weekly_reset" && in.FormulaID == "close" {
+		simulate = simulateResetCloseFills
+	}
+	batch, err := simulate(FillInput{Symbols: v.Symbols, Plan: d.Plan, Rules: in.Profile.Parameters.Rules, WalletUSDT: d.Cutoff.WalletUSDT, Positions: d.Cutoff.Positions, ReferencePrices: snapshot.Prices(), FeeRate: in.Profile.Parameters.FeeRate, SlippageRate: in.Profile.Parameters.SlippageRate, Admission: in.Admission})
 	if err != nil {
 		return PreparedCycle{}, err
 	}
