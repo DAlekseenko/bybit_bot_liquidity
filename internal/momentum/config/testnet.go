@@ -33,9 +33,27 @@ type rawTestnet struct {
 	MaxDataAge          string  `yaml:"max_data_age"`
 	PollInterval        string  `yaml:"poll_interval"`
 	RESTDeadline        string  `yaml:"rest_deadline"`
+	MaxDataAgeNS        *int64  `yaml:"max_data_age_ns"`
+	PollIntervalNS      *int64  `yaml:"poll_interval_ns"`
+	RESTDeadlineNS      *int64  `yaml:"rest_deadline_ns"`
 	SlippageRate        *string `yaml:"slippage_rate"`
 	MarginBufferRate    *string `yaml:"margin_buffer_rate"`
 	EquityToleranceUSDT *string `yaml:"equity_tolerance_usdt"`
+}
+
+// restoreDurations переводит три поля канонического снимка в форму для общей проверки.
+func (r *rawTestnet) restoreDurations() (bool, error) {
+	if r == nil || (r.MaxDataAgeNS == nil && r.PollIntervalNS == nil && r.RESTDeadlineNS == nil) {
+		return false, nil
+	}
+	if r.MaxDataAgeNS == nil || r.PollIntervalNS == nil || r.RESTDeadlineNS == nil ||
+		r.MaxDataAge != "" || r.PollInterval != "" || r.RESTDeadline != "" {
+		return false, errTestnet
+	}
+	r.MaxDataAge = time.Duration(*r.MaxDataAgeNS).String()
+	r.PollInterval = time.Duration(*r.PollIntervalNS).String()
+	r.RESTDeadline = time.Duration(*r.RESTDeadlineNS).String()
+	return true, nil
 }
 
 // errTestnet — общая ошибка блока testnet; значения в текст не попадают.

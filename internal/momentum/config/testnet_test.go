@@ -84,6 +84,7 @@ func TestTestnetRejects(t *testing.T) {
 		"slippage one":     strings.Replace(testnetYAML(), `slippage_rate: "0.005"`, `slippage_rate: "1"`, 1),
 		"negative buffer":  strings.Replace(testnetYAML(), `margin_buffer_rate: "0.010"`, `margin_buffer_rate: "-0.1"`, 1),
 		"bad tolerance":    strings.Replace(testnetYAML(), `equity_tolerance_usdt: "0.01"`, `equity_tolerance_usdt: "x"`, 1),
+		"null ns duration": testnetYAML() + "  max_data_age_ns: null\n",
 		"unknown field":    testnetYAML() + "  api_key: super-secret-value\n",
 		"live mode":        strings.Replace(testnetYAML(), "mode: testnet", "mode: live", 1),
 	}
@@ -101,5 +102,72 @@ func TestTestnetRejects(t *testing.T) {
 		if _, err := Parse([]byte(y)); err == nil || strings.Contains(err.Error(), "super-secret-value") {
 			t.Errorf("%s: accepted or leaked: %v", name, err)
 		}
+	}
+}
+
+// TestTestnetSnapshotRoundTrip сверяет прежний хэш примера, исходные единицы и границы длительностей.
+func TestTestnetSnapshotRoundTrip(t *testing.T) {
+	example, err := Load("../../../configs/momentum.testnet.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hash, err := example.Snapshot()
+	if err != nil || hash != "7a1f1bfcd4010ecc928ba53ac4028221d9ddcbae50ead930cba0726ac8eeb2d3" {
+		t.Fatal("изменился исходный снимок Testnet", hash, err)
+	}
+	edge, err := Parse([]byte(strings.NewReplacer("2m", "24h", "30s", "1ns", "10s", "24h").Replace(testnetYAML())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, orig := range []Config{example, edge} {
+		payload, before, err := orig.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := Parse(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, after, err := c.Snapshot()
+		if err != nil || string(payload) != string(next) || before != after || *orig.Values().Testnet != *c.Values().Testnet {
+			t.Fatal("искажение канонического снимка", err)
+		}
+	}
+}
+
+// TestTestnetSnapshotRejects запрещает подмену формы снимка и обход общих проверок.
+func TestTestnetSnapshotRejects(t *testing.T) {
+	c, err := Parse([]byte(testnetYAML()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _, err := c.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const age = `"max_data_age_ns":120000000000`
+	changes := [][2]string{
+		{age, `"max_data_age":"2m"`}, {age + ",", ""}, {age, age + "," + age},
+		{age, age + `,"max_data_age":"2m"`}, {age, age + `,"unknown":123`},
+		{age, `"max_data_age_ns":"120000000000"`}, {age, `"max_data_age_ns":null`},
+		{age, `"max_data_age_ns":1.2e11`}, {age, `"max_data_age_ns":0`},
+		{age, `"max_data_age_ns":-1`}, {age, `"max_data_age_ns":9223372036854775808`},
+		{age, `"max_data_age_ns":86400000000001`}, {age, `"max_data_age_ns":1`},
+		{`"stop_enabled":false`, `"stop_enabled":true`}, {`"mode":"testnet"`, `"mode":"live"`},
+		{`"baseline_delta_1x"`, `"isolated_weekly_reset"`}, {`"environment":"testnet"`, `"environment":"mainnet"`},
+		{age, " " + age},
+	}
+	for _, edit := range changes {
+		input := strings.Replace(string(payload), edit[0], edit[1], 1)
+		if input == string(payload) {
+			t.Fatal("не изменён fixture", edit[0])
+		}
+		if _, err := Parse([]byte(input)); err == nil {
+			t.Errorf("принята подмена %s", edit[1])
+		}
+	}
+	y := strings.NewReplacer("max_data_age: 2m", "max_data_age_ns: 120000000000", "poll_interval: 30s", "poll_interval_ns: 30000000000", "rest_deadline: 10s", "rest_deadline_ns: 10000000000").Replace(testnetYAML())
+	if _, err := Parse([]byte(y)); err == nil {
+		t.Error("принята неканоническая YAML-форма снимка")
 	}
 }

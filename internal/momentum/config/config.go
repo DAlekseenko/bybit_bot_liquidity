@@ -143,6 +143,10 @@ func Parse(data []byte) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	fromSnapshot, err := r.Testnet.restoreDurations()
+	if err != nil {
+		return Config{}, err
+	}
 	testnet, err := parseTestnet(r.Testnet, mode, profile)
 	if err != nil {
 		return Config{}, err
@@ -153,7 +157,15 @@ func Parse(data []byte) (Config, error) {
 	} else {
 		return Config{}, errors.New("invalid data source")
 	}
-	return Config{Values{1, r.StrategyID, profile, r.ProfileVersion, r.ModelID, mode, r.StartPolicy, symbols, *r.Leverage, r.MarginMode, *r.AutoAddMargin, r.PositionMode, equity, DataSource(s), testnet}}, nil
+	c := Config{Values{1, r.StrategyID, profile, r.ProfileVersion, r.ModelID, mode, r.StartPolicy, symbols, *r.Leverage, r.MarginMode, *r.AutoAddMargin, r.PositionMode, equity, DataSource(s), testnet}}
+	if fromSnapshot {
+		// Числовые наносекунды допустимы только в точном формате сохранённых снимков.
+		b, _, err := c.Snapshot()
+		if err != nil || !bytes.Equal(b, data) {
+			return Config{}, errTestnet
+		}
+	}
+	return c, nil
 }
 
 // CanonicalSymbols проверяет три уникальных USDT-символа и возвращает отсортированную копию.
