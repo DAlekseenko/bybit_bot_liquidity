@@ -48,6 +48,11 @@ func ApplyFullBaselineFillBatch(input BaselineFillBatchInput) (BaselineFillBatch
 	if err != nil {
 		return BaselineFillBatchResult{}, err
 	}
+	return applyProjectedFillBatch(symbols, input, projection)
+}
+
+// applyProjectedFillBatch атомарно учитывает исполнения для ранее проверенной проекции.
+func applyProjectedFillBatch(symbols []string, input BaselineFillBatchInput, projection planner.DeltaProjection) (BaselineFillBatchResult, error) {
 	if _, err := input.WalletUSDT.Cmp(input.WalletUSDT); err != nil || len(input.Positions) != len(symbols) {
 		return BaselineFillBatchResult{}, ErrBaselineFillBatch
 	}
