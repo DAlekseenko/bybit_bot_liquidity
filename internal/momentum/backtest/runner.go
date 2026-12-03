@@ -9,6 +9,11 @@ import (
 
 // ReplayBaseline выполняет новый виртуальный запуск на фиксированных входах.
 func ReplayBaseline(ctx context.Context, input BaselineReplayInput) (BaselineReplayResult, error) {
+	return replayWithRisk(ctx, input, nil)
+}
+
+// replayWithRisk выполняет ту же ленту с явным необязательным наблюдателем остановки.
+func replayWithRisk(ctx context.Context, input BaselineReplayInput, study *riskStudy) (BaselineReplayResult, error) {
 	if ctx == nil {
 		return failBaselineReplay(nil)
 	}
@@ -50,7 +55,7 @@ func ReplayBaseline(ctx context.Context, input BaselineReplayInput) (BaselineRep
 		RunID: runID, ConfigSHA256: configHash, DatasetSHA256: cfg.DataSource.ManifestSHA256,
 		ModelSHA256: modelHash, SourceModelAssumptions: input.Dataset.Manifest.ModelAssumptions,
 		Start: start, End: end, Symbols: cfg.Symbols, StartPolicy: cfg.StartPolicy,
-	}, Points: make([]BaselineReplayPoint, 0, len(schedule))}
+	}, Points: make([]BaselineReplayPoint, 0, len(schedule)), study: study}
 	wallet, err := model.ParsePrice(cfg.InitialEquity)
 	if err != nil {
 		return failBaselineReplay(err)

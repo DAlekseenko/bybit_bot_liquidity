@@ -52,6 +52,7 @@ type BaselineReplayResult struct {
 	Status   string
 	Initial  AccountingResult
 	Points   []BaselineReplayPoint
+	study    *riskStudy
 }
 
 // failBaselineReplay сохраняет sentinel и исходную классификацию ошибки.
@@ -76,12 +77,32 @@ func replayBaselineTimeline(
 		}
 		marks := replayMarks(point.Market.Marks)
 		out := BaselineReplayPoint{At: point.Market.At, Terminal: point.Market.Terminal}
+		if out.Terminal && (point.NominalWeekly || len(point.Funding) != 0 || len(point.Market.TradeOpens) != 0) {
+			return failBaselineReplay(nil)
+		}
 		kind := ""
 		if !out.Terminal {
 			if cfg.StartPolicy == "now" && index == 0 {
 				kind = "onboarding"
 			} else if point.NominalWeekly {
 				kind = "weekly"
+			}
+		}
+		if result.study != nil {
+			value, err := ProjectAccountingStep(AccountingInput{Symbols: cfg.Symbols, AsOf: out.At, MarkMaxAge: parameters.MarkMaxAge,
+				WalletUSDT: wallet, Positions: positions, Marks: marks, Funding: point.Funding})
+			if err != nil {
+				return failBaselineReplay(err)
+			}
+			blocked, err := result.study.observe(value, parameters.MarkMaxAge, kind != "")
+			if err != nil {
+				return failBaselineReplay(err)
+			}
+			if blocked || kind == "" {
+				out.Accounting = &value
+				wallet = value.WalletUSDT
+				result.Points = append(result.Points, out)
+				continue
 			}
 		}
 		if kind != "" {
@@ -140,9 +161,6 @@ func replayBaselineTimeline(
 			out.Cycle = &BaselineReplayCycle{Prepared: prepared, Batch: batch, PostFill: post, Opening: opening}
 			wallet, positions = finalBatch.WalletUSDT, finalBatch.Positions
 		} else {
-			if out.Terminal && (point.NominalWeekly || len(point.Funding) != 0 || len(point.Market.TradeOpens) != 0) {
-				return failBaselineReplay(nil)
-			}
 			value, err := ProjectAccountingStep(AccountingInput{Symbols: cfg.Symbols,
 				AsOf: out.At, MarkMaxAge: parameters.MarkMaxAge, WalletUSDT: wallet,
 				Positions: positions, Marks: marks, Funding: point.Funding,
