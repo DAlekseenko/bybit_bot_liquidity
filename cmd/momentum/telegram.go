@@ -66,7 +66,12 @@ func runPaperTelegram(ctx context.Context, svc paper.OperatorService) error {
 	key := sha256.Sum256([]byte(svc.Scope.AccountID + "\x00" + svc.Scope.StrategyID + "\x00" + svc.ConfigHash))
 	client := &http.Client{Timeout: 35 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	p := telegramPilot{token: token, scopeKey: fmt.Sprintf("p:%x:", key[:12]), user: userID, client: client, operator: svc}
-	return s.WithTelegramReader(ctx, svc.DB, botID, p.poll)
+	scope := s.TelegramEventScope{BotID: botID, ChatID: userID, Paper: svc.Scope, ConfigHash: svc.ConfigHash}
+	return s.WithTelegramReader(ctx, svc.DB, botID, func(ctx context.Context, check func(context.Context) error) error {
+		return p.pollWithEvents(ctx, check, func(ctx context.Context) {
+			p.runEvents(ctx, svc.DB, scope, check)
+		})
+	})
 }
 
 // call скрывает токен из URL и требует успешный ответ Telegram.
