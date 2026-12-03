@@ -69,7 +69,7 @@ func TestStartupJournal(t *testing.T) {
 
 // TestStartupJournalFailures проверяет, что спорное свидетельство не выдаёт даже частичного журнала.
 func TestStartupJournalFailures(t *testing.T) {
-	for _, kind := range []string{"baseline", "no-symbols", "no-pages", "stale", "dup-intent", "dup-stored", "dup-broker", "dup-tx", "unknown-type", "manual-fill", "wrong-link", "symbol", "side", "quantity", "price", "time", "fee", "cut", "miss", "overfill", "foreign-order", "orphan-order", "hedge", "mixed-orders", "unknown-transaction", "terminal", "zero-qty", "duplicate-position", "future-fill"} {
+	for _, kind := range []string{"baseline", "no-symbols", "no-pages", "stale", "dup-intent", "dup-stored", "dup-broker", "dup-tx", "unknown-type", "adl", "manual-fill", "wrong-link", "symbol", "side", "quantity", "price", "time", "fee", "cut", "miss", "overfill", "foreign-order", "orphan-order", "hedge", "mixed-orders", "unknown-transaction", "terminal", "zero-qty", "duplicate-position", "future-fill"} {
 		t.Run(kind, func(t *testing.T) {
 			f, e, b := journalFixture(t)
 			stored := &f.Fills[1]
@@ -90,6 +90,8 @@ func TestStartupJournalFailures(t *testing.T) {
 				e.Executions = append(e.Executions, e.Executions[0])
 			case "dup-tx":
 				e.Transactions = append(e.Transactions, e.Transactions[0])
+			case "adl":
+				e.Executions[0].ExecType = "AdlTrade"
 			case "unknown-type":
 				e.Executions[0].IsTrade = false
 			case "manual-fill":

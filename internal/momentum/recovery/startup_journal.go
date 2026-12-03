@@ -64,7 +64,7 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 	}
 	trades := map[string]bybit.ExecutionRecord{}
 	for _, x := range e.Executions {
-		if !x.IsTrade {
+		if !x.IsTrade || x.ExecType != "Trade" {
 			return refused("nontrade_execution_unverified", x.ExecutionID)
 		}
 		it, known := intents[x.OrderLinkID]
