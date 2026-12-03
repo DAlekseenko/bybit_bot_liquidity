@@ -56,7 +56,7 @@ func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperR
 		return err
 	}
 	if len(args) > 0 && args[0] == "health" {
-		return runHealth(parent, args[1:], stdout, rt.now())
+		return runHealth(parent, args[1:], stdout, rt.now)
 	}
 	if len(args) > 0 && args[0] == "import-candles" {
 		return runCandleImport(parent, args[1:], stdout, rt.transport)

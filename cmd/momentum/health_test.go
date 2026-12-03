@@ -16,10 +16,16 @@ func TestHealthCLI(t *testing.T) {
 	db := testJournal(t)
 	now := time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC)
 	args := []string{"health", "-config", paperConfig, "-account", "paper/demo", "-dataset", "health-d", "-heartbeat-age", "2m", "-mark-age", "1h"}
+	var afterSnapshot func()
 	read := func(at time.Time, wantErr error) storage.HealthSnapshot {
 		t.Helper()
 		var output bytes.Buffer
-		err := dispatch(t.Context(), args, &output, paperRuntime{now: func() time.Time { return at }, transport: rejectedTransport{t}})
+		err := dispatch(t.Context(), args, &output, paperRuntime{now: func() time.Time {
+			if afterSnapshot != nil {
+				afterSnapshot()
+			}
+			return at
+		}, transport: rejectedTransport{t}})
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("health: got %v want %v", err, wantErr)
 		}
@@ -81,7 +87,13 @@ func TestHealthCLI(t *testing.T) {
 	if later.Heartbeat.State != "stale" || later.Marks[0].Confirmed.State != "stale" {
 		t.Fatal("границы возраста")
 	}
-	execSQL("UPDATE momentum.execution_owner_sessions SET last_seen_at=$1 WHERE session_id='owned'", now.Add(time.Minute))
+	afterSnapshot = func() {
+		execSQL("UPDATE momentum.execution_owner_sessions SET last_seen_at=$1 WHERE session_id='owned'", now.Add(time.Minute))
+	}
+	if read(now, nil).Heartbeat.State != "fresh" {
+		t.Fatal("heartbeat после закрепления снимка попал в текущую диагностику")
+	}
+	afterSnapshot = nil
 	if read(now, nil).Heartbeat.State != "future" {
 		t.Fatal("будущий heartbeat")
 	}

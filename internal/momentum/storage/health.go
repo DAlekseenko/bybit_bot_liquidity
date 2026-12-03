@@ -46,7 +46,7 @@ type HealthSnapshot struct {
 type HealthRequest struct {
 	Config                      config.Config
 	Account, Dataset            string
-	AsOf                        time.Time
+	Now                         func() time.Time
 	MaxHeartbeatAge, MaxMarkAge time.Duration
 }
 
@@ -70,7 +70,7 @@ func healthObservation(ts sql.NullTime, now time.Time, limit time.Duration) Heal
 func ReadHealth(ctx context.Context, db *sql.DB, req HealthRequest) (HealthSnapshot, error) {
 	cfg := req.Config.Values()
 	_, hash, err := req.Config.Snapshot()
-	if ctx == nil || err != nil || !nonBlankOwner(req.Account, cfg.StrategyID) || req.AsOf.IsZero() ||
+	if ctx == nil || err != nil || !nonBlankOwner(req.Account, cfg.StrategyID) || req.Now == nil ||
 		req.MaxHeartbeatAge <= 0 || req.MaxMarkAge <= 0 || cfg.DataSource.Environment != "testnet" ||
 		(cfg.Mode != "paper" && (cfg.Mode != "testnet" || cfg.Testnet == nil || req.Account != cfg.Testnet.AccountID)) {
 		return HealthSnapshot{}, ErrHealth
@@ -88,7 +88,12 @@ func ReadHealth(ctx context.Context, db *sql.DB, req HealthRequest) (HealthSnaps
 	if err != nil || len(history) != len(catalog) || validateMigrationHistory(catalog, history) != nil || validateMigrationTable(ctx, tx) != nil {
 		return HealthSnapshot{}, errors.Join(ErrHealth, ctx.Err())
 	}
-	out := HealthSnapshot{AsOf: req.AsOf.UTC(), SchemaVersion: len(history), Mode: cfg.Mode, Account: req.Account,
+	// Первый SELECT уже закрепил MVCC-снимок. После этого более свежий heartbeat в него не попадёт.
+	asOf := req.Now().UTC()
+	if asOf.IsZero() {
+		return HealthSnapshot{}, ErrHealth
+	}
+	out := HealthSnapshot{AsOf: asOf, SchemaVersion: len(history), Mode: cfg.Mode, Account: req.Account,
 		Strategy: cfg.StrategyID, SourceEnvironment: cfg.DataSource.Environment, Dataset: req.Dataset, Control: "missing"}
 	var matches bool
 	err = tx.QueryRowContext(ctx, `SELECT mode,revision,encode(config_hash,'hex')=$4 FROM momentum.control_revisions

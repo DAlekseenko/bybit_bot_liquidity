@@ -14,7 +14,7 @@ import (
 )
 
 // runHealth читает локальную диагностику без миграций, регистрации процесса и сетевых вызовов к бирже.
-func runHealth(ctx context.Context, args []string, out io.Writer, now time.Time) error {
+func runHealth(ctx context.Context, args []string, out io.Writer, now func() time.Time) error {
 	flags := flag.NewFlagSet("health", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "")
@@ -31,7 +31,7 @@ func runHealth(ctx context.Context, args []string, out io.Writer, now time.Time)
 	if err != nil {
 		return errors.New("invalid health configuration")
 	}
-	req.Config, req.AsOf = cfg, now
+	req.Config, req.Now = cfg, now
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	db, err := storage.OpenMomentumPostgres(ctx, os.Getenv("MOMENTUM_POSTGRES_DSN"))
