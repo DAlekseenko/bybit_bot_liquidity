@@ -8,7 +8,47 @@ import (
 	"time"
 )
 
-// historyServer отвечает фиксированным result по пути и записывает запросы.
+// TestHistoryCursor проверяет подтверждение конца страниц и сохранение непрозрачного курсора.
+func TestHistoryCursor(t *testing.T) {
+	const at = "1700000000000"
+	stamp := time.UnixMilli(1700000000000)
+	window := HistoryWindow{Start: stamp, End: stamp}
+	for _, tc := range []struct {
+		name   string
+		cursor any
+		valid  bool
+	}{
+		{"missing", nil, false}, {"null", nil, false}, {"wrong_type", 17, false},
+		{"end", "", true}, {"more", "opaque/+%=", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execs := map[string]any{"list": []any{executionRow("trade1", "Trade", at)}}
+			txns := map[string]any{"list": []any{map[string]string{"id": "transaction1", "type": "TRADE", "currency": "USDT", "transactionTime": at}}}
+			if tc.name != "missing" {
+				execs["nextPageCursor"], txns["nextPageCursor"] = tc.cursor, tc.cursor
+			}
+			client, _ := historyServer(t, map[string]any{"/v5/execution/list": execs, "/v5/account/transaction-log": txns})
+			executions, err := client.MomentumExecutions(t.Context(), "BTCUSDT", window)
+			checkHistoryCursor(t, executions, err, tc.valid, tc.cursor)
+			transactions, err := client.MomentumTransactions(t.Context(), window)
+			checkHistoryCursor(t, transactions, err, tc.valid, tc.cursor)
+		})
+	}
+}
+
+// checkHistoryCursor проверяет отсутствие частичных данных при ошибке обеих лент.
+func checkHistoryCursor[T any](t *testing.T, page HistoryPage[T], err error, valid bool, cursor any) {
+	t.Helper()
+	if valid {
+		if err != nil || page.NextCursor != cursor || page.ServerTime.IsZero() || len(page.Items) != 1 {
+			t.Fatalf("page=%+v err=%v", page, err)
+		}
+	} else if err == nil || page.Items != nil || page.NextCursor != "" || !page.ServerTime.IsZero() {
+		t.Fatalf("incomplete page=%+v err=%v", page, err)
+	}
+}
+
+// executionRow формирует строку исполнения для ответа имитатора истории.
 func executionRow(id, execType, at string) map[string]string {
 	return map[string]string{"symbol": "BTCUSDT", "orderId": "o1", "orderLinkId": "l1", "side": "Sell", "execId": id,
 		"execType": execType, "execPrice": "90000", "execQty": "0.004", "execFee": "0.1", "execTime": at}
