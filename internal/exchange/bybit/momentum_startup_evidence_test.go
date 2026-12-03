@@ -127,7 +127,7 @@ func TestStartupEvidenceWindows(t *testing.T) {
 // TestStartupEvidenceFaults проверяет пустой результат при сбое любой части и исчерпании бюджета.
 func TestStartupEvidenceFaults(t *testing.T) {
 	for _, mode := range []string{"pages", "records", "cycle", "no-cursor", "no-list", "stale-history", "stale-inventory",
-		"late-error", "conflicting-trade", "conflicting-transaction", "cancel-last"} {
+		"late-error", "wrong-category", "conflicting-trade", "conflicting-transaction", "cancel-last"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -151,6 +151,10 @@ func TestStartupEvidenceFaults(t *testing.T) {
 					switch mode {
 					case "cycle":
 						return evidencePage("loop"), evidenceEpoch
+					case "wrong-category":
+						page := evidencePage("")
+						page["category"] = "inverse"
+						return page, evidenceEpoch
 					case "no-cursor":
 						return map[string]any{"list": []any{}}, evidenceEpoch
 					case "no-list":

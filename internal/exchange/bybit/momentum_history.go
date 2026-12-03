@@ -48,7 +48,7 @@ func (c *Client) MomentumExecutions(ctx context.Context, symbol string, window H
 	if err != nil {
 		return page, err
 	}
-	if result.List == nil || result.NextPageCursor == nil {
+	if result.List == nil || result.NextPageCursor == nil || (result.Category != "" && result.Category != linearCategory) {
 		return page, fmt.Errorf("%w: /v5/execution/list incomplete page", ErrHistoryData)
 	}
 	page.Items, page.NextCursor, page.ServerTime = make([]ExecutionRecord, 0, len(*result.List)), *result.NextPageCursor, server
@@ -75,7 +75,7 @@ func (c *Client) MomentumTransactions(ctx context.Context, window HistoryWindow)
 	if err != nil {
 		return page, err
 	}
-	if result.List == nil || result.NextPageCursor == nil {
+	if result.List == nil || result.NextPageCursor == nil || (result.Category != "" && result.Category != linearCategory) {
 		return page, fmt.Errorf("%w: /v5/account/transaction-log incomplete page", ErrHistoryData)
 	}
 	page.Items, page.NextCursor, page.ServerTime = make([]TransactionRecord, 0, len(*result.List)), *result.NextPageCursor, server
