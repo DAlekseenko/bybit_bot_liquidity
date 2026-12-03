@@ -131,7 +131,7 @@ func TestStartupJournalFailures(t *testing.T) {
 			case "unknown-transaction":
 				e.Transactions[0].Type = "TRANSFER"
 			case "terminal":
-				f.Intents[0].State = "CANCELLED"
+				f.Intents[0].State = "REJECTED"
 			case "zero-qty":
 				e.Executions[0].Fill.Quantity = model.Zero()
 			case "duplicate-position":
@@ -144,5 +144,20 @@ func TestStartupJournalFailures(t *testing.T) {
 				t.Fatalf("частичный журнал или нет finding: %+v", why)
 			}
 		})
+	}
+}
+
+// TestHistoricCancelledFill сохраняет позднее подтверждение ранее отменённого намерения старого плана.
+func TestHistoricCancelledFill(t *testing.T) {
+	f, e, b := journalFixture(t)
+	f.Intents[0].PlanHash = strings.Repeat("c", 64)
+	f.Intents[0].State = "CANCELLED"
+	j, why := BuildStartupJournal(f, e, b)
+	if why != nil {
+		t.Fatal(why)
+	}
+	r := execution.ReconcileStartup(j.Input)
+	if len(r.Findings) != 0 || len(r.Repairs) != 1 || r.Repairs[0].Kind != execution.RepairRecordFill || r.Repairs[0].Fill.ExecutionID != "fresh" {
+		t.Fatalf("аудит %+v", r)
 	}
 }

@@ -86,7 +86,7 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 		} else {
 			total, err := j.ExpectedFilled[x.OrderLinkID].Add(fill.Quantity)
 			c, cmpErr := total.Cmp(it.Quantity)
-			if err != nil || cmpErr != nil || c > 0 || it.State == "FILLED" || it.State == "CANCELLED" {
+			if err != nil || cmpErr != nil || c > 0 || it.State == "FILLED" {
 				return refused("fill_quantity_conflict", x.ExecutionID)
 			}
 			j.ExpectedFilled[x.OrderLinkID] = total
