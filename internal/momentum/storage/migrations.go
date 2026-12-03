@@ -30,6 +30,7 @@ func momentumMigrations() []migrationSpec {
 		{version: 14, sql: momentumRunCompletionSchema},
 		{version: 15, sql: momentumPaperInputSchema()},
 		{version: 16, sql: testnetSendAttemptSchema},
+		{version: 17, sql: telegramEventSchema},
 	}
 }
 
