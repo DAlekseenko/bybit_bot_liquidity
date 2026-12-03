@@ -73,7 +73,8 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 	marked := map[string]bool{}
 	for _, r := range repairs {
 		it, ok := intents[r.OrderLinkID]
-		if !ok || it.PlanHash != current.Binding.Plan.Plan.Hash() {
+		historicalFill := r.Kind == execution.RepairRecordFill && it.State == "CANCELLED"
+		if !ok || (!historicalFill && it.PlanHash != current.Binding.Plan.Plan.Hash()) {
 			return ErrTestnetRepairsStale
 		}
 		want := p.LastAttempts[r.OrderLinkID]
