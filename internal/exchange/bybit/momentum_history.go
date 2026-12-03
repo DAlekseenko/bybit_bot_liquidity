@@ -14,6 +14,8 @@ import (
 // ExecutionRecord — одно исполнение; Fill заполнен только для сделок (Trade, AdlTrade, BustTrade).
 type ExecutionRecord struct {
 	OrderID, OrderLinkID, ExecType string
+	ExecutionID, Symbol            string
+	At                             time.Time
 	Fill                           model.ConfirmedFill
 	IsTrade                        bool
 }
@@ -46,7 +48,7 @@ func (c *Client) MomentumExecutions(ctx context.Context, symbol string, window H
 	if err != nil {
 		return page, err
 	}
-	if result.List == nil || result.NextPageCursor == nil {
+	if result.List == nil || result.NextPageCursor == nil || (result.Category != "" && result.Category != linearCategory) {
 		return page, fmt.Errorf("%w: /v5/execution/list incomplete page", ErrHistoryData)
 	}
 	page.Items, page.NextCursor, page.ServerTime = make([]ExecutionRecord, 0, len(*result.List)), *result.NextPageCursor, server
@@ -73,7 +75,7 @@ func (c *Client) MomentumTransactions(ctx context.Context, window HistoryWindow)
 	if err != nil {
 		return page, err
 	}
-	if result.List == nil || result.NextPageCursor == nil {
+	if result.List == nil || result.NextPageCursor == nil || (result.Category != "" && result.Category != linearCategory) {
 		return page, fmt.Errorf("%w: /v5/account/transaction-log incomplete page", ErrHistoryData)
 	}
 	page.Items, page.NextCursor, page.ServerTime = make([]TransactionRecord, 0, len(*result.List)), *result.NextPageCursor, server
@@ -140,7 +142,8 @@ func (it executionItem) record(symbol string, w HistoryWindow) (ExecutionRecord,
 	if err != nil || it.Symbol != symbol || it.ExecID == "" || it.OrderID == "" || it.ExecType == "" {
 		return ExecutionRecord{}, fmt.Errorf("%w: execution", ErrHistoryData)
 	}
-	record := ExecutionRecord{OrderID: it.OrderID, OrderLinkID: it.OrderLinkID, ExecType: it.ExecType}
+	record := ExecutionRecord{OrderID: it.OrderID, OrderLinkID: it.OrderLinkID, ExecType: it.ExecType,
+		ExecutionID: it.ExecID, Symbol: it.Symbol, At: at}
 	switch it.ExecType {
 	case "Trade", "AdlTrade", "BustTrade":
 	default:
