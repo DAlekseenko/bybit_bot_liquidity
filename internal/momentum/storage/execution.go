@@ -116,22 +116,42 @@ func recordFill(ctx context.Context, db *sql.DB, environment, accountID, orderLi
 // recordFillCore передаёт исходное состояние заблокированного намерения проверке до фиксации.
 func recordFillCore(ctx context.Context, db *sql.DB, environment, accountID, orderLinkID string, fill model.ConfirmedFill,
 	beforeCommit func(*sql.Tx, string, bool) error) (FillResult, error) {
-	values, valErr := wireValues(fill.Quantity, fill.ExecutionPrice, fill.FeeUSDT)
-	if ctx == nil || db == nil || valErr != nil || fill.ExecutedAt.IsZero() ||
-		(fill.Side != model.FillBuy && fill.Side != model.FillSell) ||
-		!nonBlank(environment, accountID, orderLinkID, fill.ExecutionID, fill.Symbol) {
+	if ctx == nil || db == nil {
 		return FillResult{}, executionFailure(ctx, ErrExecutionArgument)
 	}
-	if c, err := fill.Quantity.Cmp(model.Zero()); err != nil || c <= 0 {
-		return FillResult{}, executionFailure(ctx, ErrExecutionArgument)
+	values, err := fillWireValues(ctx, environment, accountID, orderLinkID, fill)
+	if err != nil {
+		return FillResult{}, err
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return FillResult{}, executionFailure(ctx, nil)
 	}
 	defer tx.Rollback()
+	result, err := recordFillTx(ctx, tx, environment, accountID, orderLinkID, fill, values, beforeCommit)
+	if err != nil {
+		return FillResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FillResult{}, executionFailure(ctx, nil)
+	}
+	return result, nil
+}
+
+// fillWireValues проверяет входные поля и сериализует точные суммы до изменения журнала.
+func fillWireValues(ctx context.Context, environment, accountID, orderLinkID string, fill model.ConfirmedFill) ([]string, error) {
+	values, err := wireValues(fill.Quantity, fill.ExecutionPrice, fill.FeeUSDT)
+	positive, qtyErr := fill.Quantity.Cmp(model.Zero())
+	if err != nil || qtyErr != nil || positive <= 0 || fill.ExecutedAt.IsZero() || (fill.Side != model.FillBuy && fill.Side != model.FillSell) || !nonBlank(environment, accountID, orderLinkID, fill.ExecutionID, fill.Symbol) {
+		return nil, executionFailure(ctx, ErrExecutionArgument)
+	}
+	return values, nil
+}
+
+// recordFillTx записывает операцию и обе проводки внутри транзакции вызывающей стороны.
+func recordFillTx(ctx context.Context, tx *sql.Tx, environment, accountID, orderLinkID string, fill model.ConfirmedFill, values []string, beforeCommit func(*sql.Tx, string, bool) error) (FillResult, error) {
 	var symbol, side, intentQty, storedState string
-	err = tx.QueryRowContext(ctx, `SELECT symbol, side, quantity::text, state FROM momentum.order_intents
+	err := tx.QueryRowContext(ctx, `SELECT symbol, side, quantity::text, state FROM momentum.order_intents
  WHERE environment=$1 AND account_id=$2 AND order_link_id=$3 FOR UPDATE`, environment, accountID, orderLinkID).Scan(&symbol, &side, &intentQty, &storedState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FillResult{}, executionFailure(ctx, ErrExecutionAbsent)
@@ -178,9 +198,6 @@ func recordFillCore(ctx context.Context, db *sql.DB, environment, accountID, ord
 		if err := beforeCommit(tx, storedState, inserted); err != nil {
 			return FillResult{}, executionFailure(ctx, nil)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
 	}
 	qty, err := model.ParseQty(filled)
 	if err != nil {
