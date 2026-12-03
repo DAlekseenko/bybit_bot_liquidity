@@ -116,10 +116,10 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 			if err != nil {
 				return err
 			}
-			if !res.Inserted {
+			if !res.inserted {
 				return ErrTestnetRepairsStale
 			}
-			it.State = res.State
+			it.State = res.state
 			intents[r.OrderLinkID] = it
 		default:
 			return ErrExecutionArgument
