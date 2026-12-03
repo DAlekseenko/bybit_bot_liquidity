@@ -40,7 +40,7 @@ func TestPaperInputMigration(t *testing.T) {
 	ctx := context.Background()
 	db := openTestPostgres(t)
 	specs := momentumMigrations()
-	if len(specs) != 15 || specs[14].version != 15 {
+	if len(specs) < 15 || specs[14].version != 15 {
 		t.Fatal("migration catalog changed")
 	}
 	migrationResult(t, migrateMomentumPostgres(ctx, db, specs[:14]), nil)
@@ -60,7 +60,7 @@ func TestPaperInputMigration(t *testing.T) {
 	}
 	migrationValue(t, db, `SELECT row_to_json(r)::text || row_to_json(c)::text FROM momentum.rebalance_runs r JOIN momentum.config_snapshots c USING(config_hash)`, data)
 	hash := sha256.Sum256([]byte(momentumPaperInputSchema()))
-	migrationValue(t, db, `SELECT count(*)::text || ':' || max(version)::text || ':' || max(encode(checksum,'hex')) FILTER(WHERE version=15) FROM momentum.schema_migrations`, fmt.Sprintf("15:15:%x", hash))
+	migrationValue(t, db, `SELECT count(*)::text || ':' || max(version)::text || ':' || max(encode(checksum,'hex')) FILTER(WHERE version=15) FROM momentum.schema_migrations WHERE version<=15`, fmt.Sprintf("15:15:%x", hash))
 	after := migrationState(t, db)
 	migrationResult(t, MigrateMomentumPostgres(ctx, db), nil)
 	migrationValue(t, db, `SELECT row_to_json(r)::text || row_to_json(c)::text FROM momentum.rebalance_runs r JOIN momentum.config_snapshots c USING(config_hash)`, data)
