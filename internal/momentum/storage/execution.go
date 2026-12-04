@@ -49,6 +49,19 @@ type FillResult struct {
 // RecordOrderIntent сохраняет намерение в состоянии PENDING. Повтор с теми же
 // данными — no-op, с другими — ErrExecutionConflict.
 func RecordOrderIntent(ctx context.Context, db *sql.DB, in OrderIntent) error {
+	if db == nil {
+		return executionFailure(ctx, ErrExecutionArgument)
+	}
+	return recordOrderIntent(ctx, db, in)
+}
+
+type intentWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// recordOrderIntent сохраняет или сверяет намерение в пуле либо транзакции.
+func recordOrderIntent(ctx context.Context, db intentWriter, in OrderIntent) error {
 	planKey, decErr := hex.DecodeString(in.PlanHash)
 	qty, qtyErr := in.Quantity.WireDecimal()
 	if ctx == nil || db == nil || decErr != nil || len(planKey) != 32 || qtyErr != nil || in.PlanRevision == 0 ||
