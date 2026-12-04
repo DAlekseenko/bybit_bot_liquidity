@@ -49,6 +49,19 @@ type FillResult struct {
 // RecordOrderIntent сохраняет намерение в состоянии PENDING. Повтор с теми же
 // данными — no-op, с другими — ErrExecutionConflict.
 func RecordOrderIntent(ctx context.Context, db *sql.DB, in OrderIntent) error {
+	if db == nil {
+		return executionFailure(ctx, ErrExecutionArgument)
+	}
+	return recordOrderIntent(ctx, db, in)
+}
+
+type intentWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// recordOrderIntent сохраняет или сверяет намерение в пуле либо транзакции.
+func recordOrderIntent(ctx context.Context, db intentWriter, in OrderIntent) error {
 	planKey, decErr := hex.DecodeString(in.PlanHash)
 	qty, qtyErr := in.Quantity.WireDecimal()
 	if ctx == nil || db == nil || decErr != nil || len(planKey) != 32 || qtyErr != nil || in.PlanRevision == 0 ||
@@ -130,8 +143,20 @@ func recordFillCore(ctx context.Context, db *sql.DB, environment, accountID, ord
 		return FillResult{}, executionFailure(ctx, nil)
 	}
 	defer tx.Rollback()
+	result, err := recordFillTx(ctx, tx, environment, accountID, orderLinkID, fill, values, beforeCommit)
+	if err != nil {
+		return FillResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return FillResult{}, executionFailure(ctx, nil)
+	}
+	return result, nil
+}
+
+// recordFillTx сохраняет факт, парные проводки и состояние намерения до внешнего COMMIT.
+func recordFillTx(ctx context.Context, tx *sql.Tx, environment, accountID, orderLinkID string, fill model.ConfirmedFill, values []string, beforeCommit func(*sql.Tx, string, bool) error) (FillResult, error) {
 	var symbol, side, intentQty, storedState string
-	err = tx.QueryRowContext(ctx, `SELECT symbol, side, quantity::text, state FROM momentum.order_intents
+	err := tx.QueryRowContext(ctx, `SELECT symbol, side, quantity::text, state FROM momentum.order_intents
  WHERE environment=$1 AND account_id=$2 AND order_link_id=$3 FOR UPDATE`, environment, accountID, orderLinkID).Scan(&symbol, &side, &intentQty, &storedState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FillResult{}, executionFailure(ctx, ErrExecutionAbsent)
@@ -178,9 +203,6 @@ func recordFillCore(ctx context.Context, db *sql.DB, environment, accountID, ord
 		if err := beforeCommit(tx, storedState, inserted); err != nil {
 			return FillResult{}, executionFailure(ctx, nil)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
 	}
 	qty, err := model.ParseQty(filled)
 	if err != nil {

@@ -111,3 +111,18 @@ func ProjectPaperResetCloseDeltas(symbols []string, plan model.TradePlan, rules 
 	}
 	return projectDeltas(symbols, plan, rules)
 }
+
+// ProjectPaperResetOpening проверяет ссылку на закрытие и ограничения market для плоского Paper snapshot.
+func ProjectPaperResetOpening(symbols []string, plan model.TradePlan, closeHash string, rules map[string]MarketDeltaRules) (DeltaProjection, error) {
+	meta := plan.Metadata()
+	snap := plan.Snapshot()
+	if closeHash == "" || meta.PreviousHash != closeHash || meta.FormulaID != "D-02" || meta.ProfileID != "isolated_weekly_reset" || meta.Revision != 2 || snap.Environment() != "paper" {
+		return DeltaProjection{}, ErrInvalidDeltaPlan
+	}
+	for _, pos := range snap.Positions() {
+		if cmp, err := pos.Cmp(model.Zero()); err != nil || cmp != 0 {
+			return DeltaProjection{}, ErrInvalidDeltaPlan
+		}
+	}
+	return projectDeltas(symbols, plan, rules)
+}
