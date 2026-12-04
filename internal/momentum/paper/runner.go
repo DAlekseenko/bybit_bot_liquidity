@@ -67,6 +67,10 @@ func (r CycleRunner) AdvanceCycle(ctx context.Context, run s.StoredRebalanceRun,
 	if ctx == nil || r.DB == nil || r.Owner == nil || run.AccountID != r.Scope.AccountID || run.StrategyID != r.Scope.StrategyID {
 		return zero, ErrCycleAdvance
 	}
+	// Однофазный runner не может подтвердить завершение второй ревизии reset.
+	if run.Config.Values().Profile == "isolated_weekly_reset" {
+		return zero, ErrCycleAdvance
+	}
 	if purpose.Kind != "rebalance" && purpose.Kind != "close-all" ||
 		purpose.Kind == "rebalance" && (purpose.CommandID != "" || purpose.ControlRevision != 0) ||
 		purpose.Kind == "close-all" && (purpose.CommandID == "" || purpose.ControlRevision == 0) {

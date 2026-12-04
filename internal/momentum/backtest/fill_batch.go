@@ -40,11 +40,21 @@ type BaselineFillBatchResult struct {
 
 // ApplyFullBaselineFillBatch атомарно применяет полные дельты принятого baseline-плана.
 func ApplyFullBaselineFillBatch(input BaselineFillBatchInput) (BaselineFillBatchResult, error) {
+	return applyFullFillBatch(input, planner.ProjectBaselineDeltas)
+}
+
+// ApplyFullPaperResetClose учитывает только полное закрытие первой Paper-ревизии.
+func ApplyFullPaperResetClose(input BaselineFillBatchInput) (BaselineFillBatchResult, error) {
+	return applyFullFillBatch(input, planner.ProjectPaperResetCloseDeltas)
+}
+
+// applyFullFillBatch проверяет полный план соответствующей фазы перед учётом.
+func applyFullFillBatch(input BaselineFillBatchInput, project func([]string, model.TradePlan, map[string]planner.MarketDeltaRules) (planner.DeltaProjection, error)) (BaselineFillBatchResult, error) {
 	symbols, err := config.CanonicalSymbols(input.Symbols)
 	if err != nil {
 		return BaselineFillBatchResult{}, ErrBaselineFillBatch
 	}
-	projection, err := planner.ProjectBaselineDeltas(symbols, input.Plan, input.Rules)
+	projection, err := project(symbols, input.Plan, input.Rules)
 	if err != nil {
 		return BaselineFillBatchResult{}, err
 	}
