@@ -119,10 +119,21 @@ func runTestnetPreflight(ctx context.Context, args []string, out io.Writer, rt p
 
 // readTestnetPreflight использует только методы чтения и применяет порог возраста после всех запросов.
 func readTestnetPreflight(ctx context.Context, c *bybit.Client, binding storage.TestnetRunBinding, clock func() time.Time, uidAt time.Time, recheck func() error) ([]execution.PreflightDenial, string, error) {
+	return checkTestnetPreflight(ctx, c, binding, clock, uidAt, recheck, nil)
+}
+
+// checkTestnetPreflight проверяет риск одним набором наблюдений для CLI и недельного исполнения.
+func checkTestnetPreflight(ctx context.Context, c *bybit.Client, binding storage.TestnetRunBinding, clock func() time.Time, uidAt time.Time, recheck func() error, weekly *weeklyPreflight) ([]execution.PreflightDenial, string, error) {
 	v := binding.Config.Values()
 	plan := binding.Plan.Plan
 	in := execution.PreflightInput{Symbols: v.Symbols, Expected: plan.Snapshot().Positions(), Marks: map[string]execution.MarkObservation{},
 		Settings: map[string]model.AccountPosition{}, InstrumentStatus: map[string]string{}}
+	if weekly != nil {
+		if weekly.positions == nil || weekly.active == nil || weekly.equityAt == nil {
+			return nil, "", errors.New("verified weekly ledger unavailable")
+		}
+		in.Expected = weekly.positions
+	}
 	var err error
 	in.Mode, err = c.GetMomentumAccountMode(ctx)
 	if err != nil {
@@ -152,10 +163,18 @@ func readTestnetPreflight(ctx context.Context, c *bybit.Client, binding storage.
 		return nil, "", err
 	}
 	equity := "matched"
-	if !plan.Snapshot().CapturedAt().Equal(in.Balance.ServerTime) {
+	ledgerAt, ledgerEquity := plan.Snapshot().CapturedAt(), plan.Snapshot().Equity()
+	if weekly != nil {
+		ledgerAt = in.Balance.ServerTime
+		ledgerEquity, err = weekly.equityAt(ctx, ledgerAt)
+		if err != nil {
+			return nil, "not_comparable", err
+		}
+	}
+	if !ledgerAt.Equal(in.Balance.ServerTime) {
 		equity = "not_comparable"
-	} else if err := execution.CheckEquity(execution.EquityCheck{LedgerEquity: plan.Snapshot().Equity(), BrokerEquity: in.Balance.Equity,
-		LedgerAt: plan.Snapshot().CapturedAt(), BrokerAt: in.Balance.ServerTime, Tolerance: tolerance}); err != nil {
+	} else if err := execution.CheckEquity(execution.EquityCheck{LedgerEquity: ledgerEquity, BrokerEquity: in.Balance.Equity,
+		LedgerAt: ledgerAt, BrokerAt: in.Balance.ServerTime, Tolerance: tolerance}); err != nil {
 		equity = "mismatch"
 		denials = append(denials, execution.PreflightDenial{Reason: "equity_mismatch", Subject: "USDT"})
 	}
@@ -181,6 +200,11 @@ func readTestnetPreflight(ctx context.Context, c *bybit.Client, binding storage.
 		return nil, "", err
 	}
 	in.Deltas = projection.Deltas()
+	if weekly != nil {
+		if err := weekly.prepare(&in, binding, rules); err != nil {
+			return nil, "", err
+		}
+	}
 	buffer, err := model.ParseRate(v.Testnet.MarginBufferRate)
 	if err != nil {
 		return nil, "", err
@@ -197,6 +221,15 @@ func readTestnetPreflight(ctx context.Context, c *bybit.Client, binding storage.
 		if obs.at.IsZero() || obs.at.After(at) || at.Sub(obs.at) > v.Testnet.MaxDataAge {
 			denials = append(denials, execution.PreflightDenial{Reason: execution.ReasonStaleData, Subject: obs.source})
 		}
+	}
+	if weekly != nil {
+		oldest := in.Balance.ServerTime
+		for _, stamp := range append(stamps, observation{"mode", in.Mode.ServerTime}, observation{"inventory", in.Inventory.ServerTime}) {
+			if stamp.at.Before(oldest) {
+				oldest = stamp.at
+			}
+		}
+		weekly.validUntil = oldest.Add(v.Testnet.MaxDataAge)
 	}
 	check := execution.Preflight(in, execution.PreflightParams{Now: at, MaxDataAge: v.Testnet.MaxDataAge, TargetLeverage: leverage, MarginBufferRate: buffer, OrderLinkNamespace: "cm-"})
 	return append(denials, check.Denials...), equity, nil
