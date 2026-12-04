@@ -14,6 +14,9 @@ import (
 // ErrHistoryData означает некорректную запись истории или запись вне запрошенного окна.
 var ErrHistoryData = errors.New("bybit history record is malformed")
 
+// ErrOrderAbsenceUnconfirmed означает отсутствие положительной записи в доступной истории.
+var ErrOrderAbsenceUnconfirmed = errors.New("order absence is not confirmed")
+
 // OrderRecord — состояние заявки из realtime или history; Fill не выводится.
 type OrderRecord struct {
 	OrderID, OrderLinkID, Symbol, Side, Status string
@@ -30,8 +33,7 @@ type HistoryWindow struct {
 
 // LookupMomentumOrder ищет заявку по orderLinkId сначала среди активных, затем в
 // истории за явное окно [sentAt-1м, sentAt-1м+7д] (без окна Bybit смотрит только
-// последние 7 дней). found=false означает, что заявки, отправленной в sentAt, биржа
-// не знает; вывод о fill из этого делать нельзя.
+// последние 7 дней). Пустой ответ не доказывает отсутствие асинхронной заявки.
 func (c *Client) LookupMomentumOrder(ctx context.Context, symbol, orderLinkID string, sentAt time.Time) (OrderRecord, bool, error) {
 	if err := validateSymbol(symbol); err != nil || orderLinkID == "" || sentAt.IsZero() {
 		return OrderRecord{}, false, fmt.Errorf("%w: symbol, orderLinkId and send time are required", ErrInvalidArgument)
@@ -43,17 +45,23 @@ func (c *Client) LookupMomentumOrder(ctx context.Context, symbol, orderLinkID st
 			"startTime": {strconv.FormatInt(start.UnixMilli(), 10)},
 			"endTime":   {strconv.FormatInt(start.Add(7*24*time.Hour).UnixMilli(), 10)}},
 	}
-	for _, path := range []string{"/v5/order/realtime", "/v5/order/history"} {
+	for i, path := range []string{"/v5/order/realtime", "/v5/order/history", "/v5/order/history"} {
 		query := queries[path]
+		if i == 2 {
+			// История по умолчанию исключает эти конечные состояния.
+			query.Set("orderStatus", "Cancelled,Rejected,Deactivated")
+		}
 		var result struct {
-			List *[]orderItem `json:"list"`
+			List     *[]orderItem `json:"list"`
+			Category string       `json:"category"`
+			Cursor   *string      `json:"nextPageCursor"`
 		}
 		// Только Testnet-путь без redirect; отсутствующий list — сбой, а не «заявки нет».
 		if _, err := c.momentumSignedGet(ctx, path, query, &result); err != nil {
 			return OrderRecord{}, false, err
 		}
-		if result.List == nil {
-			return OrderRecord{}, false, fmt.Errorf("%w: %s list is missing", ErrHistoryData, path)
+		if result.List == nil || result.Cursor == nil || *result.Cursor != "" || result.Category != "linear" {
+			return OrderRecord{}, false, fmt.Errorf("%w: incomplete %s lookup", ErrHistoryData, path)
 		}
 		if len(*result.List) == 0 {
 			continue
@@ -63,9 +71,12 @@ func (c *Client) LookupMomentumOrder(ctx context.Context, symbol, orderLinkID st
 			return OrderRecord{}, false, fmt.Errorf("%w: order %s", ErrHistoryData, path)
 		}
 		record, err := it.record(path == "/v5/order/history")
+		if err == nil && record.FromHistory && (record.CreatedAt.Before(start.Truncate(time.Millisecond)) || record.CreatedAt.After(start.Add(7*24*time.Hour))) {
+			return OrderRecord{}, false, ErrHistoryData
+		}
 		return record, err == nil, err
 	}
-	return OrderRecord{}, false, nil
+	return OrderRecord{}, false, ErrOrderAbsenceUnconfirmed
 }
 
 // historyTime разбирает Unix ms и проверяет попадание во включающее окно.

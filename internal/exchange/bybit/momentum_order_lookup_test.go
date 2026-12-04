@@ -40,11 +40,19 @@ func order(link, status string) map[string]string {
 		"qty": "0.01", "cumExecQty": "0.01", "createdTime": "1700000000000", "updatedTime": "1700000001000"}
 }
 
+// orderPage подтверждает полноту страницы линейных заявок.
+func orderPage(items ...map[string]string) map[string]any {
+	result := list(items...)
+	result["nextPageCursor"] = ""
+	result["category"] = "linear"
+	return result
+}
+
 // TestLookupMomentumOrder проверяет переход к истории и то, что отсутствие заявки не означает fill.
 func TestLookupMomentumOrder(t *testing.T) {
 	ctx := context.Background()
 	sent := time.UnixMilli(1700000060000).UTC()
-	client, seen := historyServer(t, map[string]any{"/v5/order/realtime": list(), "/v5/order/history": list(order("l1", "Filled"))})
+	client, seen := historyServer(t, map[string]any{"/v5/order/realtime": orderPage(), "/v5/order/history": orderPage(order("l1", "Filled"))})
 	got, found, err := client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent)
 	if err != nil || !found || !got.FromHistory || got.Status != "Filled" || len(*seen) != 2 {
 		t.Fatalf("history lookup=%+v %v %v %v", got, found, err, *seen)
@@ -55,27 +63,39 @@ func TestLookupMomentumOrder(t *testing.T) {
 	if _, _, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", time.Time{}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("missing send time=%v", err)
 	}
-	client, _ = historyServer(t, map[string]any{"/v5/order/realtime": list(), "/v5/order/history": list()})
-	if got, found, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); err != nil || found || got.Status != "" {
+	client, _ = historyServer(t, map[string]any{"/v5/order/realtime": orderPage(), "/v5/order/history": orderPage()})
+	if got, found, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); !errors.Is(err, ErrOrderAbsenceUnconfirmed) || found || got.Status != "" {
 		t.Fatalf("absent order must be reported as not found: %+v %v %v", got, found, err)
 	}
-	client, seen = historyServer(t, map[string]any{"/v5/order/realtime": list(order("l1", "New"))})
+	client, seen = historyServer(t, map[string]any{"/v5/order/realtime": orderPage(order("l1", "New"))})
 	if got, found, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); err != nil || !found || got.FromHistory || len(*seen) != 1 {
 		t.Fatalf("realtime lookup=%+v %v %v", got, found, err)
 	}
 	for name, results := range map[string]map[string]any{
-		"api-error": {"/v5/order/realtime": list()},
-		"foreign":   {"/v5/order/realtime": list(order("other", "New"))},
-		"malformed": {"/v5/order/realtime": list(map[string]string{"orderLinkId": "l1", "symbol": "BTCUSDT"})},
+		"api-error": {"/v5/order/realtime": orderPage()},
+		"foreign":   {"/v5/order/realtime": orderPage(order("other", "New"))},
+		"malformed": {"/v5/order/realtime": orderPage(map[string]string{"orderLinkId": "l1", "symbol": "BTCUSDT"})},
 	} {
 		client, _ = historyServer(t, results)
 		if _, found, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); err == nil || found {
 			t.Fatalf("%s: want error, got found=%v", name, found)
 		}
 	}
-	client, _ = historyServer(t, map[string]any{"/v5/order/realtime": list(), "/v5/order/history": map[string]any{}})
+	client, _ = historyServer(t, map[string]any{"/v5/order/realtime": orderPage(), "/v5/order/history": map[string]any{}})
 	if _, found, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); !errors.Is(err, ErrHistoryData) || found {
 		t.Fatalf("missing list must be an error, not absence: %v %v", found, err)
+	}
+	for _, cursor := range []any{nil, "more"} {
+		page := orderPage()
+		page["nextPageCursor"] = cursor
+		client, _ = historyServer(t, map[string]any{"/v5/order/realtime": page})
+		if _, found, err = client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); !errors.Is(err, ErrHistoryData) || found {
+			t.Fatalf("incomplete cursor: %v", err)
+		}
+	}
+	client, seen = historyServer(t, map[string]any{"/v5/order/realtime": orderPage(), "/v5/order/history": orderPage()})
+	if _, _, err := client.LookupMomentumOrder(ctx, "BTCUSDT", "l1", sent); !errors.Is(err, ErrOrderAbsenceUnconfirmed) || len(*seen) != 3 || !strings.Contains((*seen)[2], "orderStatus=Cancelled%2CRejected%2CDeactivated") {
+		t.Fatalf("terminal history evidence: %v %v", err, *seen)
 	}
 	mainnet, err := NewAuthenticatedClient("https://api.bybit.com", "key", "secret", nil)
 	if err != nil {
