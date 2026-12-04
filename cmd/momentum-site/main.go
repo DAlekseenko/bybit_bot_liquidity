@@ -115,6 +115,10 @@ func privateReport(cfg siteConfig, password string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	screen, err := reportScreen(cfg, api)
+	if err != nil {
+		return nil, err
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -126,6 +130,6 @@ func privateReport(cfg siteConfig, password string) (http.Handler, error) {
 			http.Error(w, "Требуется вход", http.StatusUnauthorized)
 			return
 		}
-		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, bound)))
+		screen.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, bound)))
 	}), nil
 }
