@@ -46,24 +46,18 @@ func (b *faultOrderBroker) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestTestnetOrderFaults(t *testing.T) {
 	db, req := auditFixture(t, true)
 	ctx := t.Context()
-	check := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 	link, err := execution.OrderLinkID(req.PlanHash, 1, "BTCUSDT", execution.LegIncrease)
-	check(err)
+	auditCheck(t, err)
 	q, err := model.ParseQty("1")
-	check(err)
+	auditCheck(t, err)
 	intent := execution.OrderIntent{IntentID: "fault-intent", OrderLinkID: link, Environment: "testnet", AccountID: req.Account.AccountID, RunID: req.RunID, PlanRevision: 1, PlanHash: req.PlanHash, Symbol: "BTCUSDT", Leg: execution.LegIncrease, Side: model.FillBuy, Quantity: q}
 	broker := &faultOrderBroker{auditTransport: auditTransport{t: t, uid: 42, marketRows: map[string][]any{}}, link: link}
 	client, err := bybit.NewAuthenticatedClient(testnetOrigin, "fixture", "fixture", &http.Client{Transport: broker})
-	check(err)
+	auditCheck(t, err)
 	openOwner := func(pool *sql.DB, id string) *storage.ExecutionOwner {
 		t.Helper()
 		o, err := storage.AcquireExecutionOwner(ctx, pool, storage.OwnerIdentity{Environment: "testnet", AccountID: req.Account.AccountID, StrategyID: req.Scope.StrategyID, SessionID: id, Host: "test", ProcessID: 1}, time.Now().UTC())
-		check(err)
+		auditCheck(t, err)
 		return o
 	}
 	refresh := func(context.Context) (startupAuditRequest, error) {
@@ -76,28 +70,39 @@ func TestTestnetOrderFaults(t *testing.T) {
 	}
 	broker.at = req.End
 	old := openOwner(db, "first")
-	if ready := recoverTestnetStartup(ctx, db, old, client, req, refresh); !ready.Reconciled {
+	ready := recoverTestnetStartup(ctx, db, old, client, req, refresh)
+	if !ready.Reconciled {
 		t.Fatalf("первоначальная сверка %+v", ready.Audit.Findings)
 	}
-	d := orderdispatch.Dispatcher{Store: orderdispatch.DBStore{DB: db, Environment: "testnet", AccountID: req.Account.AccountID}, Owner: old, Exchange: client}
+	binding := ready.Audit.facts.Binding
+	approval := storage.TestnetPlanApproval{Scope: req.Scope, RunID: req.RunID, PlanHash: req.PlanHash,
+		ConfigHash: binding.ConfigHash, ControlRevision: binding.Control.Revision, Until: time.Now().Add(time.Minute)}
+	permit, err := storage.NewTestnetPlanPermit(ctx, db, old, approval)
+	auditCheck(t, err)
+	d := orderdispatch.Dispatcher{Store: orderdispatch.DBStore{DB: db, Environment: "testnet", AccountID: req.Account.AccountID}, Owner: permit, Exchange: client}
 	out, err := d.Send(ctx, intent)
 	if out.State != execution.StateUnknown || !errors.Is(err, bybit.ErrOrderAbsenceUnconfirmed) || broker.postCount != 1 {
 		t.Fatalf("отправка %+v %v, POST=%d", out, err, broker.postCount)
 	}
-	check(old.Release(ctx, time.Now().UTC()))
-	check(db.Close())
+	auditCheck(t, old.Release(ctx, time.Now().UTC()))
+	auditCheck(t, db.Close())
 	reopen := func() *sql.DB {
 		t.Helper()
 		pool, err := storage.OpenMomentumPostgres(ctx, os.Getenv("MOMENTUM_POSTGRES_DSN"))
-		check(err)
+		auditCheck(t, err)
 		t.Cleanup(func() { _ = pool.Close() })
 		return pool
 	}
 	pool := reopen()
 	owner := openOwner(pool, "restart")
-	defer func() { check(owner.Release(ctx, time.Now().UTC())) }()
+	defer func() { auditCheck(t, owner.Release(ctx, time.Now().UTC())) }()
 	d.Store = orderdispatch.DBStore{DB: pool, Environment: "testnet", AccountID: req.Account.AccountID}
-	d.Owner = owner
+	if _, err := storage.NewTestnetPlanPermit(ctx, pool, owner, approval); !errors.Is(err, storage.ErrTestnetPlanPermit) {
+		t.Fatal("владелец получил допуск до сверки", err)
+	}
+	if err := permit.Permit(ctx); err == nil {
+		t.Fatal("допуск завершённой сессии остался действующим")
+	}
 	out, err = d.Retry(ctx, intent, time.Time{})
 	if out.State != execution.StateUnknown || !errors.Is(err, bybit.ErrOrderAbsenceUnconfirmed) || broker.postCount != 1 {
 		t.Fatalf("повтор %+v %v, POST=%d", out, err, broker.postCount)
@@ -120,7 +125,8 @@ func TestTestnetOrderFaults(t *testing.T) {
 	if !recovered.Reconciled || len(recovered.Audit.Repairs) != 0 {
 		t.Fatalf("восстановление %+v", recovered.Audit.Findings)
 	}
-	check(owner.Permit(ctx))
+	_, err = storage.NewTestnetPlanPermit(ctx, pool, owner, approval)
+	auditCheck(t, err)
 	req.End = broker.at
 	req.CoveredUntil = req.End
 	finalDB := reopen()
@@ -129,7 +135,7 @@ func TestTestnetOrderFaults(t *testing.T) {
 		t.Fatalf("повторная сверка %+v %+v %d", again.Findings, again.Repairs, broker.postCount)
 	}
 	attempts, err := storage.ReadTestnetSendAttempts(ctx, finalDB, req.Scope.Environment, req.Scope.AccountID, link)
-	check(err)
+	auditCheck(t, err)
 	facts := again.facts
 	if len(attempts) != 1 || len(facts.Intents) != 1 || facts.Intents[0].State != "CANCELLED" || len(facts.Fills) != 1 {
 		t.Fatal("состав журнала после рестарта", attempts, facts)
