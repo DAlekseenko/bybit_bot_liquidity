@@ -112,6 +112,7 @@ jobs:
         shell: bash
         env:
           MOMENTUM_TEST_POSTGRES_DSN: postgres://momentum_test_admin:synthetic_ci_password@127.0.0.1:${{ job.services.postgres.ports[5432] }}/momentum_test_admin?sslmode=disable
+          MOMENTUM_TEST_BACKUP_CONTAINER: ${{ job.services.postgres.id }}
           POSTGRES_SUITE: ${{ matrix.suite }}
           PAPER_LIFECYCLE_TESTS: '^Test(Recovery|PaperOwnerStartup|Resume)'
           PAPER_CLOSE_TESTS: '^Test(OperatorClosePhases$|Close|RunnerClose|GuardedPaperCommands$|FinalizeAbort|CycleControlAdmission$)'
