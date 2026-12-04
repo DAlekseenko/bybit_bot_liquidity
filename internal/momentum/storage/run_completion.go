@@ -49,11 +49,25 @@ type RunCompletion struct {
 	CompletedAt  time.Time
 }
 
+// runCompletionDB позволяет сохранить итог и проверить его на том же соединении транзакции.
+type runCompletionDB interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 // CompleteRebalanceRun фиксирует итог run. Повтор того же итога возвращает
 // сохранённую запись; другой итог или ссылка не на последнюю revision — конфликт.
 func CompleteRebalanceRun(ctx context.Context, db *sql.DB, c RunCompletion) (RunCompletion, error) {
+	if db == nil {
+		return RunCompletion{}, errors.Join(ErrRunCompletion, ErrRunCompletionArgument)
+	}
+	return writeRunCompletion(ctx, db, c)
+}
+
+// writeRunCompletion сохраняет неизменяемый итог и читает его через того же исполнителя SQL.
+func writeRunCompletion(ctx context.Context, db runCompletionDB, c RunCompletion) (RunCompletion, error) {
 	planKey, err := hex.DecodeString(c.PlanHash)
-	if ctx == nil || db == nil || err != nil || !validRunCompletion(c, len(planKey)) {
+	if ctx == nil || err != nil || !validRunCompletion(c, len(planKey)) {
 		return RunCompletion{}, errors.Join(ErrRunCompletion, ErrRunCompletionArgument)
 	}
 	var revision any
@@ -73,7 +87,7 @@ func CompleteRebalanceRun(ctx context.Context, db *sql.DB, c RunCompletion) (Run
 	case err != nil:
 		return RunCompletion{}, errors.Join(ErrRunCompletion, ctx.Err())
 	}
-	stored, found, err := ReadRunCompletion(ctx, db, c.RunID)
+	stored, found, err := readStoredRunCompletion(ctx, db, c.RunID)
 	if err != nil {
 		return RunCompletion{}, err
 	}
@@ -89,7 +103,15 @@ func CompleteRebalanceRun(ctx context.Context, db *sql.DB, c RunCompletion) (Run
 
 // ReadRunCompletion читает итог run; found=false — run ещё не завершён.
 func ReadRunCompletion(ctx context.Context, db *sql.DB, runID string) (RunCompletion, bool, error) {
-	if ctx == nil || db == nil || !validRunID(runID) {
+	if db == nil {
+		return RunCompletion{}, false, errors.Join(ErrRunCompletion, ErrRunCompletionArgument)
+	}
+	return readStoredRunCompletion(ctx, db, runID)
+}
+
+// readStoredRunCompletion читает проверенный итог из пула или из открытой транзакции.
+func readStoredRunCompletion(ctx context.Context, db runCompletionDB, runID string) (RunCompletion, bool, error) {
+	if ctx == nil || !validRunID(runID) {
 		return RunCompletion{}, false, errors.Join(ErrRunCompletion, ErrRunCompletionArgument)
 	}
 	var c RunCompletion
