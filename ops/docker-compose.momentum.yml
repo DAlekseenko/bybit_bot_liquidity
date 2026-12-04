@@ -3,6 +3,24 @@
 # Запуск: docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env up
 name: momentum
 
+x-momentum-runtime: &momentum-runtime
+  build:
+    context: ..
+    dockerfile: Dockerfile.momentum
+  image: momentum:local
+  environment:
+    MOMENTUM_POSTGRES_DSN: postgres://momentum:${MOMENTUM_POSTGRES_PASSWORD:?set MOMENTUM_POSTGRES_PASSWORD}@127.0.0.1:5432/momentum?sslmode=disable
+  depends_on:
+    postgres:
+      condition: service_healthy
+  # Общий сетевой namespace с postgres: база на 127.0.0.1, выход наружу через
+  # сеть momentum-egress (публичный API Bybit Testnet).
+  network_mode: "service:postgres"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
 services:
   postgres:
     image: postgres:17@sha256:31ba9c94a03ada9988f2bb493a22a75eef3a185884533e5cdbcd498ea835b08f
@@ -25,24 +43,20 @@ services:
     restart: unless-stopped
 
   momentum:
-    build:
-      context: ..
-      dockerfile: Dockerfile.momentum
-    image: momentum:local
-    # Только публичный сбор Testnet-данных в журнал; торговых вызовов нет.
+    <<: *momentum-runtime
     command: ["collect-once", "-config", "/etc/momentum/momentum.paper.yaml", "-timeout", "2m"]
-    environment:
-      MOMENTUM_POSTGRES_DSN: postgres://momentum:${MOMENTUM_POSTGRES_PASSWORD:?set MOMENTUM_POSTGRES_PASSWORD}@127.0.0.1:5432/momentum?sslmode=disable
-    depends_on:
-      postgres:
-        condition: service_healthy
-    # Общий сетевой namespace с postgres: база на 127.0.0.1, выход наружу через
-    # сеть momentum-egress (публичный API Bybit Testnet).
-    network_mode: "service:postgres"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    restart: "no"
+
+  paper:
+    <<: *momentum-runtime
+    profiles: [paper]
+    command: ["paper", "-config", "/run/momentum-paper/config.yaml", "-profile", "/run/momentum-paper/profile.json", "-account", "${MOMENTUM_PAPER_ACCOUNT:-}"]
+    volumes:
+      - type: bind
+        source: ${MOMENTUM_PAPER_INPUT_DIR:-./momentum-paper}
+        target: /run/momentum-paper
+        read_only: true
+        bind:
+          create_host_path: false
 
 networks:
   # Единственная сеть проекта; входящих портов нет.
