@@ -1,4 +1,5 @@
 'use strict';
+// Находит обязательный элемент страницы по его идентификатору.
 const el = id => document.getElementById(id);
 const meta = document.body.dataset;
 const fmt = new Intl.DateTimeFormat('ru-RU', {timeZone:'UTC', dateStyle:'short', timeStyle:'short'});
@@ -10,8 +11,11 @@ const reasons = {
   non_positive_opening_equity:'Начальная equity неположительна', funding_coverage_unverified:'Полнота funding не подтверждена',
   no_funding_observations:'В периоде нет наблюдений funding'
 };
+// Переводит код недоступности метрики из API в подпись для посетителя.
 const reason = code => reasons[code] || (code ? 'Данные недоступны' : '');
+// Форматирует время наблюдения в UTC.
 const stamp = value => fmt.format(new Date(value));
+// Округляет точную дробь целочисленной арифметикой только для отображения.
 function amount(value, suffix = '', precision = 2, multiplier = 1n) {
   if (!value) return 'Нет данных';
   const n = BigInt(value.numerator) * multiplier, d = BigInt(value.denominator), scale = 10n ** BigInt(precision);
@@ -19,6 +23,7 @@ function amount(value, suffix = '', precision = 2, multiplier = 1n) {
   const fraction = String(rounded % scale).padStart(precision, '0');
   return (n < 0n && rounded ? '−' : '') + integers.format(rounded / scale) + (precision ? ',' + fraction : '') + suffix;
 }
+// Показывает округлённую величину и сохраняет исходную дробь в подсказке.
 function put(node, value, why, suffix, precision, multiplier) {
   node.textContent = value ? amount(value, suffix, precision, multiplier) : 'Нет данных';
   node.title = value ? value.numerator + ' / ' + value.denominator : reason(why);
@@ -26,6 +31,7 @@ function put(node, value, why, suffix, precision, multiplier) {
   if (!value && why) node.textContent += ' · ' + reason(why);
 }
 let samples = [];
+// Рисует часовые оценки капитала и прерывает линию при пропущенных часах.
 function plot() {
   const canvas = el('plot'), rect = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
   if (!rect.width || !rect.height) return;
@@ -37,9 +43,11 @@ function plot() {
   let low = points[0], high = low;
   for (const p of points) { if (p.n * low.d < low.n * p.d) low = p; if (p.n * high.d > high.n * p.d) high = p; }
   const span = high.n * low.d - low.n * high.d, duration = points.at(-1).t - points[0].t;
+  // Форматирует подпись оси капитала в USDT.
   const axisValue = p => amount({numerator:p.n,denominator:p.d}, '', 2);
   c.font='14px system-ui'; c.fillStyle='#4b6173'; c.textBaseline='middle';
   const gutter = Math.min(rect.width*.4, Math.max(c.measureText(axisValue(low)).width,c.measureText(axisValue(high)).width)+12);
+  // Проецирует точное отношение на ограниченный диапазон координат графика.
   const coords = p => [gutter + (rect.width-gutter-4)*(duration ? (p.t-points[0].t)/duration : .5),
     rect.height-9-(rect.height-18)*(span ? Number(((p.n*low.d-low.n*p.d)*high.d*100000n)/(p.d*span))/100000 : .5)];
   c.fillText(axisValue(low),0,coords(low)[1],gutter-6);
@@ -54,6 +62,7 @@ function plot() {
   c.stroke();
   for (const p of points) { const [x,y]=coords(p); c.beginPath(); c.arc(x,y,2,0,Math.PI*2); c.fill(); }
 }
+// Показывает метрики, оценки и исполнения одного проверенного периода.
 function show(data) {
   const eq = data.equity, source = data.source, dd = data.hourly_drawdown;
   el('opening-base').textContent = eq.opening ? 'Equity в начале периода · '+amount(eq.opening.equity_usdt,' USDT') : '';
@@ -84,6 +93,7 @@ function show(data) {
   el('trades').replaceChildren(rows);
   el('results').hidden = false; plot();
 }
+// Запрашивает период в UTC и сообщает об ошибке загрузки или ввода.
 async function update(event) {
   event?.preventDefault();
   const button = el('period').querySelector('button');
