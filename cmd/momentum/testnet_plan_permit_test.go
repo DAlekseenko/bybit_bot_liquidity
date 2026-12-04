@@ -32,10 +32,14 @@ func (s changedAttemptStore) BeginAttempt(ctx context.Context, link string, prev
 
 // TestDispatchRequiresRecoveredPlan проверяет реальные журнал, startup и обе проверки диспетчера перед POST.
 func TestDispatchRequiresRecoveredPlan(t *testing.T) {
-	for _, mode := range []string{"ok", "halt", "new-audit", "new-plan", "lost", "completed", "failed", "skipped", "completed-before", "incomplete-schema", "wrong-checksum"} {
+	for _, mode := range []string{"ok", "halt", "new-audit", "new-plan", "lost", "completed", "failed", "skipped", "completed-before", "incomplete-schema", "wrong-checksum", "foreign-run", "stale-intent"} {
 		t.Run(mode, func(t *testing.T) {
 			db, r := auditFixture(t, true)
 			ctx := t.Context()
+			firstHash := r.PlanHash
+			if mode == "stale-intent" {
+				r.PlanHash = supersedeAuditPlan(t, db, r)
+			}
 			b, err := storage.ReadTestnetRunBinding(ctx, db, r.Scope, r.RunID)
 			auditCheck(t, err)
 			id := storage.OwnerIdentity{Environment: "testnet", AccountID: r.Scope.AccountID, StrategyID: r.Scope.StrategyID, SessionID: "permit", Host: "test", ProcessID: 1}
@@ -124,6 +128,32 @@ func TestDispatchRequiresRecoveredPlan(t *testing.T) {
 			auditCheck(t, err)
 			it := execution.OrderIntent{IntentID: "intent", OrderLinkID: link, Environment: "testnet", AccountID: r.Scope.AccountID, RunID: r.RunID, PlanRevision: 1, PlanHash: r.PlanHash, Symbol: "BTCUSDT", Leg: execution.LegIncrease, Side: model.FillBuy, Quantity: one}
 			d := orderdispatch.Dispatcher{Owner: p, Exchange: c, Store: changedAttemptStore{orderdispatch.DBStore{DB: db, Environment: "testnet", AccountID: r.Scope.AccountID}, change}}
+			if mode == "foreign-run" || mode == "stale-intent" {
+				it.PlanHash = firstHash
+				if mode == "foreign-run" {
+					meta := b.Plan.Plan.Metadata()
+					meta.RunID, meta.ScheduledAt = "other-run", meta.ScheduledAt.Add(7*24*time.Hour)
+					_, err := storage.CreateOrReadRebalanceRun(ctx, db, storage.RebalanceRunInput{RunID: meta.RunID, StrategyID: r.Scope.StrategyID, AccountID: r.Scope.AccountID, ScheduledAt: meta.ScheduledAt, Config: b.Config})
+					auditCheck(t, err)
+					other, err := model.NewTradePlan(model.PlanInput{Metadata: meta, Snapshot: b.Plan.Plan.Snapshot(), Targets: b.Plan.Plan.Targets()})
+					auditCheck(t, err)
+					_, err = storage.StorePlanRevision(ctx, db, other)
+					auditCheck(t, err)
+					it.RunID, it.PlanHash = meta.RunID, other.Hash()
+				}
+				it.OrderLinkID, err = execution.OrderLinkID(it.PlanHash, it.PlanRevision, it.Symbol, it.Leg)
+				auditCheck(t, err)
+				_, err = d.Send(ctx, it)
+				if posts != 0 || !errors.Is(err, orderdispatch.ErrNotSent) || !errors.Is(err, storage.ErrTestnetPlanPermit) {
+					t.Fatal("отправка по чужому разрешению", posts, err)
+				}
+				facts, err := storage.ReadTestnetAccountFacts(ctx, db, r.Scope, r.RunID, r.Limits)
+				auditCheck(t, err)
+				if len(facts.Intents) != 0 {
+					t.Fatal("чужое намерение записано", facts.Intents)
+				}
+				return
+			}
 			out, err := d.Send(ctx, it)
 			if mode == "ok" {
 				if posts != 1 || out.State != execution.StateUnknown || !errors.Is(err, bybit.ErrOrderAbsenceUnconfirmed) {
