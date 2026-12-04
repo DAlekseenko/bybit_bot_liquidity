@@ -53,6 +53,13 @@ func ReadPaperCommandState(ctx context.Context, db *sql.DB, scope ControlScope) 
 func readPaperCommand(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, scope ControlScope, commandID string) (PaperCommandState, error) {
+	return readPaperCommandAt(ctx, q, scope, commandID, 0)
+}
+
+// readPaperCommandAt ограничивает выборку конкретной ревизией, если она задана.
+func readPaperCommandAt(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, scope ControlScope, commandID string, at uint64) (PaperCommandState, error) {
 	var out PaperCommandState
 	var revision string
 	var payload []byte
@@ -66,8 +73,8 @@ func readPaperCommand(ctx context.Context, q interface {
  AND other.confirmation_id=r.confirmation_id AND other.revision<>r.revision) END
  FROM momentum.control_revisions r LEFT JOIN momentum.config_snapshots c ON c.config_hash=r.config_hash
  WHERE r.environment=$1 AND r.account_id=$2 AND r.strategy_id=$3
- AND ($4='' OR r.confirmation_id=$4) ORDER BY r.revision DESC LIMIT 1`,
-		scope.Environment, scope.AccountID, scope.StrategyID, commandID).Scan(&revision, &out.State.Mode,
+ AND ($4='' OR r.confirmation_id=$4) AND ($5::numeric=0 OR r.revision=$5::numeric) ORDER BY r.revision DESC LIMIT 1`,
+		scope.Environment, scope.AccountID, scope.StrategyID, commandID, strconv.FormatUint(at, 10)).Scan(&revision, &out.State.Mode,
 		&out.Action, &out.Actor, &out.Reason, &out.ConfigHash, &out.CommandID, &out.RecoveryID, &created, &payload, &duplicate)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PaperCommandState{}, controlFailure(ctx, ErrControlAbsent)
