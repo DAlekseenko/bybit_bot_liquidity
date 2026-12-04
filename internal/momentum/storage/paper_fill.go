@@ -127,27 +127,10 @@ func paperWriteFailure(ctx context.Context, err error) error {
 
 // lockPaperRunWrite удерживает ограждения управления, регистрации и цикла до конца записи.
 func lockPaperRunWrite(ctx context.Context, tx *sql.Tx, key PaperWriteKey, owner *ExecutionOwner) (PaperRunFacts, error) {
-	var session, run string
-	s := key.Scope
-	if err := lockPaperControls(ctx, tx, false); err != nil {
+	if err := lockPaperWriteScope(ctx, tx, key, owner); err != nil {
 		return PaperRunFacts{}, err
 	}
-	err := tx.QueryRowContext(ctx, `SELECT session_id FROM momentum.execution_owner_sessions WHERE
- environment=$1 AND account_id=$2 AND strategy_id=$3 AND ended_at IS NULL FOR SHARE`, s.Environment, s.AccountID, s.StrategyID).Scan(&session)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && session != owner.id.SessionID {
-		return PaperRunFacts{}, ErrPaperWriteDenied
-	}
-	if err != nil {
-		return PaperRunFacts{}, err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT run_id FROM momentum.rebalance_runs WHERE run_id=$1 AND account_id=$2 AND strategy_id=$3 FOR UPDATE`, key.RunID, s.AccountID, s.StrategyID).Scan(&run)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PaperRunFacts{}, ErrPaperWriteConflict
-	}
-	if err != nil {
-		return PaperRunFacts{}, err
-	}
-	f, err := readPaperRunFacts(ctx, tx, s, run)
+	f, err := readPaperRunFacts(ctx, tx, key.Scope, key.RunID)
 	if err == nil && f.Completed {
 		return PaperRunFacts{}, ErrPaperWriteDenied
 	}
@@ -155,6 +138,31 @@ func lockPaperRunWrite(ctx context.Context, tx *sql.Tx, key PaperWriteKey, owner
 		return PaperRunFacts{}, ErrPaperWriteConflict
 	}
 	return f, err
+}
+
+// lockPaperWriteScope удерживает control, сессию владельца и именованный run при записи фазы.
+func lockPaperWriteScope(ctx context.Context, tx *sql.Tx, key PaperWriteKey, owner *ExecutionOwner) error {
+	var session, run string
+	s := key.Scope
+	if err := lockPaperControls(ctx, tx, false); err != nil {
+		return err
+	}
+	err := tx.QueryRowContext(ctx, `SELECT session_id FROM momentum.execution_owner_sessions WHERE
+ environment=$1 AND account_id=$2 AND strategy_id=$3 AND ended_at IS NULL FOR SHARE`, s.Environment, s.AccountID, s.StrategyID).Scan(&session)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && session != owner.id.SessionID {
+		return ErrPaperWriteDenied
+	}
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT run_id FROM momentum.rebalance_runs WHERE run_id=$1 AND account_id=$2 AND strategy_id=$3 FOR UPDATE`, key.RunID, s.AccountID, s.StrategyID).Scan(&run)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPaperWriteConflict
+	}
+	if err != nil {
+		return err
+	}
+	return nil
 }
 
 // paperFillAllowed проверяет текущий режим и точную команду закрытия.

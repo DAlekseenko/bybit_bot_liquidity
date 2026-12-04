@@ -56,10 +56,15 @@ func (v RecordedPaperCycle) DataHash() string { return v.facts.DataHash }
 
 // ReadRecordedPaperCycle читает один снимок явно заданного run и проверяет его модель.
 func ReadRecordedPaperCycle(ctx context.Context, db *sql.DB, scope storage.ControlScope, runID string, previous *ResolvedCycle, build PlanBuilder, admit FillAdmission) (RecordedPaperCycle, error) {
-	if runID == "" || build == nil || admit == nil {
+	return (RecoveryRequest{DB: db, Scope: scope, PlanBuilder: build, Admission: admit}).ReadCycle(ctx, runID, previous)
+}
+
+// ReadCycle воспроизводит сохранённый цикл с теми же правилами, что и полное восстановление.
+func (r RecoveryRequest) ReadCycle(ctx context.Context, runID string, previous *ResolvedCycle) (RecordedPaperCycle, error) {
+	if runID == "" || r.PlanBuilder == nil || r.Admission == nil {
 		return RecordedPaperCycle{}, ErrRecordedCycleArgument
 	}
-	f, err := storage.ReadPaperRunFacts(ctx, db, scope, runID)
+	f, err := storage.ReadPaperRunFacts(ctx, r.DB, r.Scope, runID)
 	if err != nil {
 		kind := ErrRecordedCycleUnavailable
 		switch {
@@ -72,16 +77,19 @@ func ReadRecordedPaperCycle(ctx context.Context, db *sql.DB, scope storage.Contr
 		}
 		return RecordedPaperCycle{}, errors.Join(kind, err)
 	}
-	return replayRecordedPaperCycle(f, previous, build, admit)
+	return replayRecordedPaperCycle(f, previous, r.PlanBuilder, r.Admission, r.Simulation)
 }
 
 // replayRecordedPaperCycle восстанавливает финансовую модель из переданных фактов без I/O.
-func replayRecordedPaperCycle(f storage.PaperRunFacts, previous *ResolvedCycle, build PlanBuilder, admit FillAdmission) (RecordedPaperCycle, error) {
+func replayRecordedPaperCycle(f storage.PaperRunFacts, previous *ResolvedCycle, build PlanBuilder, admit FillAdmission, simulate FillSimulation) (RecordedPaperCycle, error) {
 	result := RecordedPaperCycle{facts: f}
 	if !f.InputFound {
 		return result, nil
 	}
-	p, err := DecodePreparedCycle(f.Input.Payload(), previous, build, admit)
+	if simulate == nil {
+		simulate = SimulateBaselineFills
+	}
+	p, err := DecodePreparedCycleWithSimulation(f.Input.Payload(), previous, build, admit, simulate)
 	if err != nil {
 		return RecordedPaperCycle{}, errors.Join(ErrRecordedCycleCorrupt, err)
 	}
