@@ -17,15 +17,14 @@ import (
 
 // TestRecoverTestnetStartup проверяет исход неизвестной отправки и fill-before-commit на полном пути.
 func TestRecoverTestnetStartup(t *testing.T) {
-	for _, mode := range []string{"recover", "closed-old-plan", "halted", "unknown", "wrong-uid", "unchanged-cut", "foreign-baseline"} {
+	for _, mode := range []string{"recover", "closed-old-plan", "halted", "unknown", "wrong-uid", "unchanged-cut", "foreign-baseline", "mutated-positions"} {
 		t.Run(mode, func(t *testing.T) {
 			db, r := auditFixture(t, mode != "halted")
 			ctx := t.Context()
 			o, err := storage.AcquireExecutionOwner(ctx, db, storage.OwnerIdentity{Environment: "testnet", AccountID: r.Account.AccountID, StrategyID: r.Scope.StrategyID, SessionID: "audit-session", Host: "test", ProcessID: 7}, time.Now().UTC())
 			auditCheck(t, err)
 			defer o.Release(context.Background(), time.Now().UTC())
-			q, err := model.ParseQty("2")
-			auditCheck(t, err)
+			q, _ := model.ParseQty("2")
 			link, err := execution.OrderLinkID(r.PlanHash, 1, "BTCUSDT", execution.LegIncrease)
 			auditCheck(t, err)
 			it := storage.OrderIntent{IntentID: "sent", Environment: "testnet", AccountID: r.Account.AccountID, RunID: r.RunID, PlanRevision: 1, PlanHash: r.PlanHash, OrderLinkID: link, Symbol: "BTCUSDT", Side: model.FillBuy, Quantity: q}
@@ -72,6 +71,8 @@ func TestRecoverTestnetStartup(t *testing.T) {
 					next.End = r.End
 				case "foreign-baseline":
 					next.Baseline.Reference = "changed"
+				case "mutated-positions":
+					next.Positions["ETHUSDT"] = model.Zero()
 				}
 				fake.at = next.End
 				return next, nil
@@ -80,9 +81,7 @@ func TestRecoverTestnetStartup(t *testing.T) {
 			if reads != 1 || got.Reconciled != (mode == "recover" || mode == "closed-old-plan") {
 				t.Fatalf("режим %s, сверок %d, итог %+v", mode, reads, got.Audit.Findings)
 			}
-			if got.Reconciled {
-				auditCheck(t, o.Permit(ctx))
-			} else if !errors.Is(o.Permit(ctx), storage.ErrOwnerReconciliationRequired) || len(got.Audit.Findings) == 0 {
+			if !got.Reconciled && (!errors.Is(o.Permit(ctx), storage.ErrOwnerReconciliationRequired) || len(got.Audit.Findings) == 0) {
 				t.Fatal("при расхождении отсутствует блокировка")
 			}
 			facts, err := storage.ReadTestnetAccountFacts(ctx, db, r.Scope, r.RunID, r.Limits)
@@ -95,6 +94,7 @@ func TestRecoverTestnetStartup(t *testing.T) {
 				t.Fatal("подтверждённое исполнение с двумя проводками отсутствует", facts.Fills)
 			}
 			if got.Reconciled {
+				auditCheck(t, o.Permit(ctx))
 				r.End, r.CoveredUntil = fake.at, fake.at
 				again := recoverTestnetStartup(ctx, db, o, client, r, refresh)
 				if !again.Reconciled || len(again.Audit.Repairs) != 0 {

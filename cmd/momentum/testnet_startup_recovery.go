@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"reflect"
 
 	"bybit_bot_liquidity/internal/exchange/bybit"
@@ -30,6 +31,7 @@ func recoverTestnetStartup(ctx context.Context, db *sql.DB, owner *storage.Execu
 	if refresh == nil {
 		return deny("fresh_audit_required")
 	}
+	initial.Positions = maps.Clone(initial.Positions)
 	first := readTestnetStartupAudit(ctx, db, client, initial)
 	if len(first.Findings) > 0 {
 		return startupRecoveryResult{Audit: first}
