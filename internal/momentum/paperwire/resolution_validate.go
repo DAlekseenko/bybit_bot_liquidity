@@ -6,10 +6,19 @@ import (
 	"bybit_bot_liquidity/internal/momentum/model"
 )
 
+// weeklyResetResolution определяет двухфазный цикл по неизменяемому входу.
+func weeklyResetResolution(input InputRecord) bool {
+	return input.values.Purpose.Kind == "rebalance" && input.values.Run.Config.Values().Profile == "isolated_weekly_reset"
+}
+
 // validateResolution проверяет декларативную форму, не доказывая финансовую истинность.
 func validateResolution(d ResolutionDocument, input InputRecord) error {
 	h := input.Header()
-	if d.InputHash != h.InputHash || d.RunID != h.RunID || d.PlanHash != h.PlanHash || !microInstant(d.ResolvedAt) || d.ResolvedAt.Before(h.ScheduledAt) {
+	validPlan := d.PlanHash == h.PlanHash
+	if weeklyResetResolution(input) {
+		validPlan = !validPlan && hashShape(d.PlanHash) && d.Kind == "COMPLETED" && input.values.Plan.Metadata().FormulaID == "close"
+	}
+	if d.InputHash != h.InputHash || d.RunID != h.RunID || !validPlan || !microInstant(d.ResolvedAt) || d.ResolvedAt.Before(h.ScheduledAt) {
 		return invalid("resolution binding/time")
 	}
 	completed := d.Kind == "COMPLETED" && d.CommandID == "" && d.ControlRevision == 0
