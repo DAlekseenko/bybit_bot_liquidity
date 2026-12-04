@@ -25,10 +25,37 @@ type paperCompletionReader interface {
 
 // ReadPaperCompletion возвращает подтверждённый receipt конкретного immutable входа.
 func ReadPaperCompletion(ctx context.Context, db *sql.DB, input paperwire.InputRecord) (paperwire.ResolutionRecord, bool, error) {
-	if db == nil {
+	if db == nil || ctx == nil {
 		return paperwire.ResolutionRecord{}, false, ErrPaperCompletionArgument
 	}
-	return readPaperCompletion(ctx, db, input)
+	if !isResetRebalance(input) {
+		return readPaperCompletion(ctx, db, input)
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return paperwire.ResolutionRecord{}, false, errors.Join(ErrPaperCompletionUnavailable, ctx.Err())
+	}
+	defer tx.Rollback()
+	record, found, err := readPaperCompletion(ctx, tx, input)
+	if err != nil || !found {
+		return record, found, err
+	}
+	h := input.Header()
+	life, err := readPaperRunLifecycle(ctx, tx, ControlScope(h.Scope), h.RunID)
+	if err != nil {
+		kind := ErrPaperCompletionUnavailable
+		if errors.Is(err, ErrPaperRunLifecycleCorrupt) || errors.Is(err, ErrPaperRunLifecycleAbsent) {
+			kind = ErrPaperCompletionCorrupt
+		}
+		return paperwire.ResolutionRecord{}, false, errors.Join(kind, err)
+	}
+	if !life.Completed || life.Input.Hash() != input.Hash() || life.Completion.Reason != string(record.Payload()) {
+		return paperwire.ResolutionRecord{}, false, ErrPaperCompletionCorrupt
+	}
+	if err := tx.Commit(); err != nil {
+		return paperwire.ResolutionRecord{}, false, errors.Join(ErrPaperCompletionUnavailable, ctx.Err())
+	}
+	return record, true, nil
 }
 
 // readPaperCompletion проверяет вход, run, конфигурацию и результат на одном снимке.
@@ -83,7 +110,11 @@ func readPaperCompletion(ctx context.Context, q paperCompletionReader, input pap
 // decodePaperCompletion сверяет точные байты receipt с исходом и ревизией плана.
 func decodePaperCompletion(input paperwire.InputRecord, outcome, reason, revision, planHash string) (paperwire.ResolutionRecord, bool) {
 	record, err := paperwire.DecodeResolutionRecord([]byte(reason), input)
-	if err != nil || planHash != input.Header().PlanHash || revision != strconv.FormatUint(input.Values().Plan.Metadata().Revision, 10) {
+	expectedRevision := input.Values().Plan.Metadata().Revision
+	if isResetRebalance(input) {
+		expectedRevision = 2
+	}
+	if err != nil || planHash != record.Values().PlanHash || revision != strconv.FormatUint(expectedRevision, 10) {
 		return paperwire.ResolutionRecord{}, false
 	}
 	kind := record.Values().Kind
