@@ -21,7 +21,7 @@ type gateFactory func(*fillFixture) checkedGate
 
 // freshProof восстанавливает текущий head с его фактическим предыдущим финансовым итогом.
 func (x *fillFixture) freshProof() RecoveryProof {
-	r, err := Recover(x.Context(), RecoveryRequest{x.Pool(), x.r.Key.Scope, x.in.PlanBuilder, x.in.Admission})
+	r, err := Recover(x.Context(), RecoveryRequest{DB: x.Pool(), Scope: x.r.Key.Scope, PlanBuilder: x.in.PlanBuilder, Admission: x.in.Admission})
 	requireCycleSuccess(x.T, err)
 	return r.Proof()
 }
