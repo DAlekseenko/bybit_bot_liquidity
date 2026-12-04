@@ -40,9 +40,9 @@ type Store interface {
 	MarkUnknown(ctx context.Context, orderLinkID string) error
 }
 
-// Permit разрешает одну отправку; реализует storage.ExecutionOwner.
+// Permit проверяет допуск владельца к плану фактически отправляемого намерения.
 type Permit interface {
-	Permit(ctx context.Context) error
+	PermitIntent(ctx context.Context, intent execution.OrderIntent) error
 }
 
 // Exchange — Testnet-адаптер. При lookup отрицательный ответ без ошибки допустим
@@ -67,7 +67,7 @@ type Outcome struct {
 	Record *bybit.OrderRecord
 }
 
-// Send фиксирует намерение, проверяет право, помечает SENT и отправляет заявку
+// Send проверяет допуск для намерения, фиксирует его, помечает SENT и отправляет заявку
 // один раз. Любой сбой до отправки возвращает ErrNotSent. Неизвестный исход
 // помечается UNKNOWN и сразу сверяется по тому же orderLinkId.
 func (d Dispatcher) Send(ctx context.Context, intent execution.OrderIntent) (Outcome, error) {
@@ -75,16 +75,18 @@ func (d Dispatcher) Send(ctx context.Context, intent execution.OrderIntent) (Out
 	if err != nil {
 		return Outcome{}, errors.Join(ErrDispatch, ErrNotSent, err)
 	}
-	if err := d.Store.RecordIntent(ctx, intent); err != nil {
-		return Outcome{}, errors.Join(ErrDispatch, ErrNotSent, err)
-	}
 	return d.sendAttempt(ctx, intent, body, 0)
 }
 
 // sendAttempt открывает ровно следующую попытку до обращения к транспорту.
 func (d Dispatcher) sendAttempt(ctx context.Context, intent execution.OrderIntent, body json.RawMessage, previous int64) (Outcome, error) {
-	if err := d.Owner.Permit(ctx); err != nil {
+	if err := d.Owner.PermitIntent(ctx, intent); err != nil {
 		return Outcome{}, errors.Join(ErrDispatch, ErrNotSent, err)
+	}
+	if previous == 0 {
+		if err := d.Store.RecordIntent(ctx, intent); err != nil {
+			return Outcome{}, errors.Join(ErrDispatch, ErrNotSent, err)
+		}
 	}
 	attempt, err := d.Store.BeginAttempt(ctx, intent.OrderLinkID, previous)
 	if err != nil {
@@ -93,7 +95,7 @@ func (d Dispatcher) sendAttempt(ctx context.Context, intent execution.OrderInten
 	if attempt.Number != previous+1 || attempt.StartedAt.IsZero() {
 		return Outcome{}, errors.Join(ErrDispatch, ErrNotSent, ErrAttemptEvidence)
 	}
-	if err := d.Owner.Permit(ctx); err != nil {
+	if err := d.Owner.PermitIntent(ctx, intent); err != nil {
 		return Outcome{State: execution.StateSent}, errors.Join(ErrDispatch, ErrNotSent, err)
 	}
 	ack, err := d.Exchange.CreateMomentumOrder(ctx, body)

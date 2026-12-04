@@ -79,8 +79,8 @@ func (s *fakeStore) MarkUnknown(_ context.Context, _ string) error {
 // fakeOwner возвращает заданную ошибку права отправки.
 type fakeOwner struct{ err error }
 
-// Permit возвращает заданную ошибку.
-func (o fakeOwner) Permit(context.Context) error { return o.err }
+// PermitIntent возвращает заданную ошибку проверки намерения.
+func (o fakeOwner) PermitIntent(context.Context, execution.OrderIntent) error { return o.err }
 
 // fakeExchange отвечает по очереди заданными ошибками create и наличием заявки при lookup.
 type fakeExchange struct {
