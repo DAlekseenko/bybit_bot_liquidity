@@ -2,6 +2,8 @@ package execution
 
 import (
 	"sort"
+	"strings"
+	"time"
 
 	"bybit_bot_liquidity/internal/momentum/model"
 )
@@ -21,12 +23,14 @@ const (
 
 // CloseAllInput — состояние счёта и уже отправленных закрытий.
 type CloseAllInput struct {
-	Halted    bool // control_revisions уже HALTED
+	Halted    bool          // control_revisions уже HALTED
+	Now       time.Time     // часы вызывающего кода
+	MaxAge    time.Duration // предельный возраст серверного инвентаря
 	Namespace string
 	Symbols   []string // universe стратегии: закрываются только эти позиции
 	Inventory model.AccountInventory
 	MinQty    map[string]model.Decimal // минимальный объём закрытия по символу
-	Ledger    map[string]model.Decimal // позиции стратегии по ledger: закрывается только совпадающий размер
+	Ledger    map[string]model.Decimal // прочитанный разреженный ledger: пустая карта подтверждает ноль
 	Closes    map[string]Lifecycle     // последнее закрытие по символу
 	Openings  []Lifecycle              // все сохранённые входы; до закрытий требуется урегулировать каждый
 }
@@ -60,9 +64,11 @@ func NextCloseAll(in CloseAllInput) CloseAllStep {
 	inFlight := false
 	activeCloses := map[string]bool{}
 	positions := map[string]bool{}
-	universe := map[string]bool{}
-	for _, s := range in.Symbols {
-		universe[s] = true
+	universe, missing := in.evidenceScope()
+	if missing != "" {
+		step.Phase = CloseAllBlocked
+		step.find(FindingInvalidInput, missing)
+		return step
 	}
 	for _, o := range in.Inventory.Orders {
 		if model.OrderOwnedBy(o, in.Namespace) {
@@ -144,6 +150,57 @@ func NextCloseAll(in CloseAllInput) CloseAllStep {
 		step.Phase = CloseAllClosed
 	}
 	return step
+}
+
+// evidenceScope проверяет полноту снимка до выбора любого действия и возвращает область стратегии.
+func (in CloseAllInput) evidenceScope() (map[string]bool, string) {
+	switch {
+	case in.Namespace == "" || strings.TrimSpace(in.Namespace) != in.Namespace:
+		return nil, "namespace"
+	case len(in.Symbols) == 0:
+		return nil, "symbols"
+	case in.Now.IsZero() || in.MaxAge <= 0:
+		return nil, "freshness_policy"
+	case in.Inventory.ServerTime.IsZero():
+		return nil, "inventory_time"
+	case in.Inventory.ServerTime.After(in.Now):
+		return nil, "inventory_future"
+	case in.Inventory.ServerTime.Before(in.Now.Add(-in.MaxAge)):
+		return nil, "inventory_stale"
+	case in.Inventory.Positions == nil:
+		return nil, "positions"
+	case in.Inventory.Orders == nil:
+		return nil, "orders"
+	case in.Ledger == nil:
+		return nil, "ledger"
+	case in.Openings == nil:
+		return nil, "openings"
+	case in.Closes == nil:
+		return nil, "closes"
+	}
+	universe := make(map[string]bool, len(in.Symbols))
+	for _, symbol := range in.Symbols {
+		if symbol == "" || strings.TrimSpace(symbol) != symbol || universe[symbol] {
+			return nil, "symbols"
+		}
+		universe[symbol] = true
+	}
+	for symbol, qty := range in.Ledger {
+		if sign, err := qty.Cmp(model.Zero()); err != nil || sign < 0 || (sign != 0 && !universe[symbol]) {
+			return nil, "ledger"
+		}
+	}
+	for _, l := range in.Openings {
+		if !l.valid() {
+			return nil, "openings"
+		}
+	}
+	for symbol, l := range in.Closes {
+		if !universe[symbol] || !l.valid() {
+			return nil, "closes"
+		}
+	}
+	return universe, ""
 }
 
 // find добавляет расхождение.

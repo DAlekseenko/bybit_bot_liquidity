@@ -58,7 +58,7 @@ func (r CycleRunner) observeCycle(ctx context.Context, run paperwire.RunBinding,
 	if err != nil {
 		return PreparedCycle{}, err
 	}
-	return PrepareCycle(CycleInput{Run: run, Sequence: sequence, Previous: previous, Purpose: purpose, Profile: profile, Observation: observation, FormulaID: r.FormulaID, PlanBuilder: r.PlanBuilder, Admission: r.Admission})
+	return PrepareCycle(CycleInput{Run: run, Sequence: sequence, Previous: previous, Purpose: purpose, Profile: profile, Observation: observation, FormulaID: r.FormulaID, PlanBuilder: r.PlanBuilder, Admission: r.Admission, Simulation: r.Simulation})
 }
 
 // AdvanceCycle продолжает открытый цикл либо готовит новый и возвращает его проверенные факты.
@@ -88,7 +88,7 @@ func (r CycleRunner) AdvanceCycle(ctx context.Context, run s.StoredRebalanceRun,
 		return zero, err
 	}
 	read := func() (RecordedPaperCycle, error) {
-		return ReadRecordedPaperCycle(ctx, r.DB, r.Scope, run.RunID, prev, r.PlanBuilder, r.Admission)
+		return r.ReadCycle(ctx, run.RunID, prev)
 	}
 	view, err := read()
 	if err != nil {

@@ -84,14 +84,15 @@ func RecordPaperResetRemainder(ctx context.Context, db *sql.DB, owner *Execution
 	if err != nil {
 		return PaperFillResult{}, errors.Join(ErrPaperWriteConflict, err)
 	}
+	filledQuantity, parseErr := model.ParseQty(result.filled)
 	verified, err := readPaperResetRecovery(ctx, tx, key.Scope, key.RunID)
 	_, closeLeft := verified.CloseRemaining[key.Symbol]
 	_, openLeft := verified.OpenRemaining[key.Symbol]
-	if err != nil || result.State != "FILLED" || !resetEqual(result.FilledQuantity, intent.Quantity) || (side == model.FillSell && closeLeft) || (side == model.FillBuy && openLeft) {
+	if err != nil || parseErr != nil || result.state != "FILLED" || !resetEqual(filledQuantity, intent.Quantity) || (side == model.FillSell && closeLeft) || (side == model.FillBuy && openLeft) {
 		return PaperFillResult{}, errors.Join(ErrPaperWriteConflict, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return PaperFillResult{}, errors.Join(ErrPaperWriteUnknown, ctx.Err())
 	}
-	return PaperFillResult{Confirmed: true, Inserted: result.Inserted, InsertedKnown: true, FilledQuantity: result.FilledQuantity, State: result.State}, nil
+	return PaperFillResult{Confirmed: true, Inserted: result.inserted, InsertedKnown: true, FilledQuantity: filledQuantity, State: result.state}, nil
 }

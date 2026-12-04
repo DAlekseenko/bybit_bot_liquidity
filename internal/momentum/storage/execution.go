@@ -129,14 +129,12 @@ func recordFill(ctx context.Context, db *sql.DB, environment, accountID, orderLi
 // recordFillCore передаёт исходное состояние заблокированного намерения проверке до фиксации.
 func recordFillCore(ctx context.Context, db *sql.DB, environment, accountID, orderLinkID string, fill model.ConfirmedFill,
 	beforeCommit func(*sql.Tx, string, bool) error) (FillResult, error) {
-	values, valErr := wireValues(fill.Quantity, fill.ExecutionPrice, fill.FeeUSDT)
-	if ctx == nil || db == nil || valErr != nil || fill.ExecutedAt.IsZero() ||
-		(fill.Side != model.FillBuy && fill.Side != model.FillSell) ||
-		!nonBlank(environment, accountID, orderLinkID, fill.ExecutionID, fill.Symbol) {
+	if ctx == nil || db == nil {
 		return FillResult{}, executionFailure(ctx, ErrExecutionArgument)
 	}
-	if c, err := fill.Quantity.Cmp(model.Zero()); err != nil || c <= 0 {
-		return FillResult{}, executionFailure(ctx, ErrExecutionArgument)
+	values, err := fillWireValues(ctx, environment, accountID, orderLinkID, fill)
+	if err != nil {
+		return FillResult{}, err
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -150,37 +148,57 @@ func recordFillCore(ctx context.Context, db *sql.DB, environment, accountID, ord
 	if err := tx.Commit(); err != nil {
 		return FillResult{}, executionFailure(ctx, nil)
 	}
-	return result, nil
+	qty, err := model.ParseQty(result.filled)
+	if err != nil {
+		return FillResult{}, executionFailure(ctx, nil)
+	}
+	return FillResult{Inserted: result.inserted, State: result.state, FilledQuantity: qty}, nil
 }
 
-// recordFillTx сохраняет факт, парные проводки и состояние намерения до внешнего COMMIT.
-func recordFillTx(ctx context.Context, tx *sql.Tx, environment, accountID, orderLinkID string, fill model.ConfirmedFill, values []string, beforeCommit func(*sql.Tx, string, bool) error) (FillResult, error) {
+// storedFillResult оставляет NUMERIC в исходном виде до фиксации записи.
+type storedFillResult struct {
+	inserted      bool
+	state, filled string
+}
+
+// fillWireValues проверяет входные поля и сериализует точные суммы до изменения журнала.
+func fillWireValues(ctx context.Context, environment, accountID, orderLinkID string, fill model.ConfirmedFill) ([]string, error) {
+	values, err := wireValues(fill.Quantity, fill.ExecutionPrice, fill.FeeUSDT)
+	positive, qtyErr := fill.Quantity.Cmp(model.Zero())
+	if err != nil || qtyErr != nil || positive <= 0 || fill.ExecutedAt.IsZero() || (fill.Side != model.FillBuy && fill.Side != model.FillSell) || !nonBlank(environment, accountID, orderLinkID, fill.ExecutionID, fill.Symbol) {
+		return nil, executionFailure(ctx, ErrExecutionArgument)
+	}
+	return values, nil
+}
+
+// recordFillTx записывает операцию и обе проводки внутри транзакции вызывающей стороны.
+func recordFillTx(ctx context.Context, tx *sql.Tx, environment, accountID, orderLinkID string, fill model.ConfirmedFill, values []string, beforeCommit func(*sql.Tx, string, bool) error) (storedFillResult, error) {
 	var symbol, side, intentQty, storedState string
 	err := tx.QueryRowContext(ctx, `SELECT symbol, side, quantity::text, state FROM momentum.order_intents
  WHERE environment=$1 AND account_id=$2 AND order_link_id=$3 FOR UPDATE`, environment, accountID, orderLinkID).Scan(&symbol, &side, &intentQty, &storedState)
 	if errors.Is(err, sql.ErrNoRows) {
-		return FillResult{}, executionFailure(ctx, ErrExecutionAbsent)
+		return storedFillResult{}, executionFailure(ctx, ErrExecutionAbsent)
 	} else if err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
+		return storedFillResult{}, executionFailure(ctx, nil)
 	}
 	if symbol != fill.Symbol || side != string(fill.Side) {
-		return FillResult{}, executionFailure(ctx, ErrExecutionConflict)
+		return storedFillResult{}, executionFailure(ctx, ErrExecutionConflict)
 	}
 	at := fill.ExecutedAt.UTC().Format(time.RFC3339Nano)
 	res, err := tx.ExecContext(ctx, `INSERT INTO momentum.fills(environment,account_id,execution_id,order_link_id,symbol,side,
  quantity,execution_price,fee_usdt,executed_at) VALUES ($1,$2,$3,$4,$5,$6,$7::numeric,$8::numeric,$9::numeric,$10::timestamptz)
  ON CONFLICT DO NOTHING`, environment, accountID, fill.ExecutionID, orderLinkID, fill.Symbol, side, values[0], values[1], values[2], at)
 	if err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
+		return storedFillResult{}, executionFailure(ctx, nil)
 	}
 	inserted := false
 	if n, _ := res.RowsAffected(); n == 1 {
 		inserted = true
 		if err := insertFillLedger(ctx, tx, environment, accountID, fill, at); err != nil {
-			return FillResult{}, err
+			return storedFillResult{}, err
 		}
 	} else if err := sameStoredFill(ctx, tx, environment, accountID, orderLinkID, fill, values, at); err != nil {
-		return FillResult{}, err
+		return storedFillResult{}, err
 	}
 	var filled, state string
 	err = tx.QueryRowContext(ctx, `WITH s AS (SELECT sum(quantity) AS q FROM momentum.fills
@@ -188,27 +206,23 @@ func recordFillTx(ctx context.Context, tx *sql.Tx, environment, accountID, order
  SELECT s.q::text, CASE WHEN s.q = $4::numeric THEN 'FILLED' WHEN s.q < $4::numeric THEN 'PARTIALLY_FILLED' ELSE 'OVERFILLED' END
  FROM s`, environment, accountID, orderLinkID, intentQty).Scan(&filled, &state)
 	if err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
+		return storedFillResult{}, executionFailure(ctx, nil)
 	}
 	if state == "OVERFILLED" {
-		return FillResult{}, executionFailure(ctx, ErrExecutionConflict)
+		return storedFillResult{}, executionFailure(ctx, ErrExecutionConflict)
 	}
 	if !inserted || (storedState == "CANCELLED" && state == "PARTIALLY_FILLED") {
 		state = storedState
 	} else if _, err = tx.ExecContext(ctx, `UPDATE momentum.order_intents SET state=$4, updated_at=CURRENT_TIMESTAMP
  WHERE environment=$1 AND account_id=$2 AND order_link_id=$3`, environment, accountID, orderLinkID, state); err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
+		return storedFillResult{}, executionFailure(ctx, nil)
 	}
 	if beforeCommit != nil {
 		if err := beforeCommit(tx, storedState, inserted); err != nil {
-			return FillResult{}, executionFailure(ctx, nil)
+			return storedFillResult{}, executionFailure(ctx, nil)
 		}
 	}
-	qty, err := model.ParseQty(filled)
-	if err != nil {
-		return FillResult{}, executionFailure(ctx, nil)
-	}
-	return FillResult{Inserted: inserted, FilledQuantity: qty, State: state}, nil
+	return storedFillResult{inserted: inserted, state: state, filled: filled}, nil
 }
 
 // insertFillLedger записывает денежный поток исполнения (BUY — отток) и комиссию (отток).

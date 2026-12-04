@@ -29,6 +29,7 @@ type RecoveryRequest struct {
 	Scope       s.ControlScope
 	PlanBuilder PlanBuilder
 	Admission   FillAdmission
+	Simulation  FillSimulation
 }
 
 // RecoveredPaper содержит открытый цикл и последний проверенный итог.
@@ -41,11 +42,12 @@ type RecoveredPaper struct {
 
 // RecoveryProof связывает проверенные факты с конфигурацией и регистрацией владельца.
 type RecoveryProof struct {
-	id        string
-	facts     s.PaperRunFacts
-	previous  *ResolvedCycle
-	builder   PlanBuilder
-	admission FillAdmission
+	id         string
+	facts      s.PaperRunFacts
+	previous   *ResolvedCycle
+	builder    PlanBuilder
+	admission  FillAdmission
+	simulation FillSimulation
 }
 
 // Current возвращает открытый финансовый цикл.
@@ -108,7 +110,7 @@ func Recover(ctx context.Context, r RecoveryRequest) (RecoveredPaper, error) {
 	if err != nil {
 		return out, recoveryError(err)
 	}
-	proof := RecoveryProof{facts: first, builder: r.PlanBuilder, admission: r.Admission}
+	proof := RecoveryProof{facts: first, builder: r.PlanBuilder, admission: r.Admission, simulation: r.Simulation}
 	for i := uint64(1); i != 0 && i <= first.Head.Sequence; i++ {
 		row, ok, err := s.ReadPaperInput(ctx, r.DB, paperwire.Scope(r.Scope), i)
 		if err != nil {
@@ -135,7 +137,7 @@ func Recover(ctx context.Context, r RecoveryRequest) (RecoveredPaper, error) {
 			return RecoveredPaper{}, ErrPaperRecoveryCorrupt
 		}
 		proof.previous = out.last
-		view, err := replayRecordedPaperCycle(f, out.last, r.PlanBuilder, r.Admission)
+		view, err := replayRecordedPaperCycle(f, out.last, r.PlanBuilder, r.Admission, r.Simulation)
 		if err != nil {
 			return RecoveredPaper{}, recoveryError(err)
 		}
@@ -194,7 +196,7 @@ func (p RecoveryProof) CheckData(f s.PaperRunFacts) error {
 	if !f.HeadFound {
 		return nil
 	}
-	_, err := replayRecordedPaperCycle(f, p.previous, p.builder, p.admission)
+	_, err := replayRecordedPaperCycle(f, p.previous, p.builder, p.admission, p.simulation)
 	if err != nil {
 		return errors.Join(ErrPaperRecoveryCorrupt, err)
 	}

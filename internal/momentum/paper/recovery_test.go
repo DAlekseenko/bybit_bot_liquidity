@@ -26,7 +26,7 @@ func (x *fillFixture) checkpoint(open bool, fills []model.ConfirmedFill, last *R
 	db := pgtest.Existing(x.T, x.Name(), s.OpenMomentumPostgres)
 	defer db.Close()
 	audit := x.ReadHistoryAudit(db)
-	got, err := Recover(x.Context(), RecoveryRequest{db, x.r.Key.Scope, x.in.PlanBuilder, x.in.Admission})
+	got, err := Recover(x.Context(), RecoveryRequest{DB: db, Scope: x.r.Key.Scope, PlanBuilder: x.in.PlanBuilder, Admission: x.in.Admission})
 	requireCycleSuccess(x.T, err)
 	p, active := got.Current()
 	progress, ok := got.Progress()
@@ -109,7 +109,7 @@ func TestRecoveryHistory(t *testing.T) {
 			x.Done(s.StorePaperInput(ctx, db, x.p.input))
 			x.DamageAncestor(fee)
 			x.named(x.in.Run.RunID, &final)
-			x.rejectRecovery(ctx, RecoveryRequest{db, x.r.Key.Scope, x.in.PlanBuilder, x.in.Admission}, ErrPaperRecoveryCorrupt)
+			x.rejectRecovery(ctx, RecoveryRequest{DB: db, Scope: x.r.Key.Scope, PlanBuilder: x.in.PlanBuilder, Admission: x.in.Admission}, ErrPaperRecoveryCorrupt)
 		})
 	}
 }
@@ -133,7 +133,7 @@ func TestRecoveryChanged(t *testing.T) {
 				requireCycleSuccess(t, x.transition(ctx, 1, "close-all", "close"))
 				prev = x.attempt("ABORTED", "close", 2).finish(nil)
 			}
-			req := RecoveryRequest{x.Pool(), x.r.Key.Scope, x.in.PlanBuilder, x.in.Admission}
+			req := RecoveryRequest{DB: x.Pool(), Scope: x.r.Key.Scope, PlanBuilder: x.in.PlanBuilder, Admission: x.in.Admission}
 			req.PlanBuilder = func(id string, m model.PlanMetadata, snap model.PortfolioSnapshot, d map[string][]data.DailyClose, rules map[string]planner.MarketDeltaRules, e model.Decimal) (model.TradePlan, error) {
 				switch kind {
 				case "head":
@@ -157,7 +157,7 @@ func TestRecoveryChanged(t *testing.T) {
 // TestRecoveryErrors различает ошибки аргументов, отсутствие области и недоступность хранилища.
 func TestRecoveryErrors(t *testing.T) {
 	x := newFillFixture(t, false)
-	req := RecoveryRequest{x.Pool(), x.r.Key.Scope, x.in.PlanBuilder, x.in.Admission}
+	req := RecoveryRequest{DB: x.Pool(), Scope: x.r.Key.Scope, PlanBuilder: x.in.PlanBuilder, Admission: x.in.Admission}
 	missing := req
 	missing.Scope.AccountID += "absent"
 	x.rejectRecovery(t.Context(), missing, s.ErrPaperFactsAbsent)
@@ -224,7 +224,7 @@ func TestRecoveryProof(t *testing.T) {
 			owner = acquire(db, "restored")
 			check.Require(owner.NeedsReconciliation() && errors.Is(owner.Permit(ctx), s.ErrOwnerReconciliationRequired), "latch takeover")
 		}
-		r, err := Recover(ctx, RecoveryRequest{db, scope, in.PlanBuilder, in.Admission})
+		r, err := Recover(ctx, RecoveryRequest{DB: db, Scope: scope, PlanBuilder: in.PlanBuilder, Admission: in.Admission})
 		requireCycleSuccess(t, err)
 		last, ok := r.Last()
 		p := r.Proof()

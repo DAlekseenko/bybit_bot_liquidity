@@ -1,16 +1,19 @@
 package main
 
 import (
-	"bybit_bot_liquidity/internal/momentum/backtest"
-	"bybit_bot_liquidity/internal/momentum/config"
-	"bybit_bot_liquidity/internal/momentum/data"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"time"
+
+	"bybit_bot_liquidity/internal/momentum/backtest"
+	"bybit_bot_liquidity/internal/momentum/config"
+	"bybit_bot_liquidity/internal/momentum/data"
+	"bybit_bot_liquidity/internal/momentum/model"
 )
 
 // runBacktest проверяет входы и каждый раз вычисляет полный offline результат.
@@ -23,6 +26,12 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	flags := flag.NewFlagSet("backtest", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	study := len(args) > 0 && args[0] == "risk"
+	var threshold string
+	if study {
+		args = args[1:]
+		flags.StringVar(&threshold, "stop-equity-usdt", "", "")
+	}
 	configPath := flags.String("config", "", "")
 	datasetPath := flags.String("dataset", "", "")
 	modelPath := flags.String("model", "", "")
@@ -30,8 +39,19 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 	endText := flags.String("end", "", "")
 	output := flags.String("output", "", "")
 	approval := flags.String("approval", "", "")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *configPath == "" || *datasetPath == "" || *modelPath == "" || *output == "" || *approval == "" {
+	if flags.Parse(args) != nil || flags.NArg() != 0 || *configPath == "" || *datasetPath == "" || *modelPath == "" {
 		return errors.New("invalid backtest arguments")
+	}
+	if study && (threshold == "" || *output != "" || *approval != "") || !study && (*output == "" || *approval == "") {
+		return errors.New("invalid backtest arguments")
+	}
+	var limit model.Decimal
+	if study {
+		value, err := model.ParseAmount(threshold)
+		if err != nil {
+			return errors.New("invalid simulation equity threshold")
+		}
+		limit = value
 	}
 	start, err := time.Parse(time.RFC3339Nano, *startText)
 	if err != nil {
@@ -58,6 +78,13 @@ func runBacktest(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	input := backtest.BaselineReplayInput{Config: cfg, Model: simulation, Dataset: dataset, Start: start, End: end}
+	if study {
+		report, err := backtest.ReplayRiskStudy(ctx, input, limit)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(report)
+	}
 	result, err := backtest.ReplayBaseline(ctx, input)
 	if err != nil {
 		return err
