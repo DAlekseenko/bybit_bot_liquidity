@@ -47,24 +47,10 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 		return executionFailure(ctx, nil)
 	}
 	defer tx.Rollback()
-	// Запираем новые ревизии и записи до сравнения: отдельный INSERT не обязан менять прежнюю строку.
-	_, err = tx.ExecContext(ctx, `LOCK TABLE momentum.control_revisions, momentum.plan_revisions, momentum.order_intents,
- momentum.testnet_send_attempts, momentum.fills, momentum.ledger_entries IN SHARE ROW EXCLUSIVE MODE`)
-	if err != nil {
-		return executionFailure(ctx, nil)
-	}
-	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT ended_at IS NULL FROM momentum.execution_owner_sessions WHERE session_id=$1 AND environment=$2 AND account_id=$3 AND strategy_id=$4 FOR SHARE`, o.id.SessionID, s.Environment, s.AccountID, s.StrategyID).Scan(&active)
-	if err != nil || !active {
-		return errors.Join(ErrOwnerLost, ctx.Err())
-	}
-	current, err := readTestnetAccountFacts(ctx, tx, s, p.Facts.Binding.RunID, p.Limits)
-	if err != nil {
+	if err := verifyTestnetRecoveryFacts(ctx, tx, o, p); err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(current, p.Facts) {
-		return ErrTestnetRepairsStale
-	}
+	current := p.Facts
 	intents := make(map[string]TestnetIntentFact, len(current.Intents))
 	for _, it := range current.Intents {
 		intents[it.OrderLinkID] = it
@@ -77,14 +63,8 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 		if !ok || (!historicalFill && it.PlanHash != current.Binding.Plan.Plan.Hash()) {
 			return ErrTestnetRepairsStale
 		}
-		want := p.LastAttempts[r.OrderLinkID]
-		var count, latest int64
-		err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(max(attempt_no),0) FROM momentum.testnet_send_attempts WHERE environment=$1 AND account_id=$2 AND order_link_id=$3`, s.Environment, s.AccountID, r.OrderLinkID).Scan(&count, &latest)
-		if err != nil {
-			return executionFailure(ctx, nil)
-		}
-		if want <= 0 || count != want || latest != want {
-			return ErrTestnetRepairsStale
+		if err := verifyRecoveryAttempt(ctx, tx, s, r.OrderLinkID, p.LastAttempts[r.OrderLinkID]); err != nil {
+			return err
 		}
 		switch r.Kind {
 		case execution.RepairMarkState:
@@ -129,5 +109,44 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 	if err := commit(tx); err != nil {
 		return errors.Join(ErrTestnetRepairsUnknown, ctx.Err())
 	}
+	return nil
+}
+
+// verifyTestnetRecoveryFacts блокирует изменения и сверяет proof с реальным состоянием PostgreSQL.
+func verifyTestnetRecoveryFacts(ctx context.Context, tx *sql.Tx, o *ExecutionOwner, p TestnetRepairProof) error {
+	s := p.Facts.Binding.Scope
+	// Запираем новые ревизии и записи до сравнения: отдельный INSERT не обязан менять прежнюю строку.
+	_, err := tx.ExecContext(ctx, `LOCK TABLE momentum.control_revisions, momentum.plan_revisions, momentum.order_intents,
+ momentum.testnet_send_attempts, momentum.fills, momentum.ledger_entries IN SHARE ROW EXCLUSIVE MODE`)
+	if err != nil {
+		return executionFailure(ctx, nil)
+	}
+	var active bool
+	err = tx.QueryRowContext(ctx, `SELECT ended_at IS NULL FROM momentum.execution_owner_sessions WHERE session_id=$1 AND environment=$2 AND account_id=$3 AND strategy_id=$4 FOR SHARE`, o.id.SessionID, s.Environment, s.AccountID, s.StrategyID).Scan(&active)
+	if err != nil || !active {
+		return errors.Join(ErrOwnerLost, ctx.Err())
+	}
+	current, err := readTestnetAccountFacts(ctx, tx, s, p.Facts.Binding.RunID, p.Limits)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(current, p.Facts) {
+		return ErrTestnetRepairsStale
+	}
+
+	return nil
+}
+
+// verifyRecoveryAttempt проверяет последнее поколение журнала попыток заданного намерения.
+func verifyRecoveryAttempt(ctx context.Context, tx *sql.Tx, s ControlScope, link string, want int64) error {
+	var count, latest int64
+	err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(max(attempt_no),0) FROM momentum.testnet_send_attempts WHERE environment=$1 AND account_id=$2 AND order_link_id=$3`, s.Environment, s.AccountID, link).Scan(&count, &latest)
+	if err != nil {
+		return executionFailure(ctx, nil)
+	}
+	if want <= 0 || count != want || latest != want {
+		return ErrTestnetRepairsStale
+	}
+
 	return nil
 }
