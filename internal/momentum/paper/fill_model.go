@@ -30,6 +30,9 @@ type FillAdmission func(
 	buyPrices, sellPrices map[string]model.Decimal,
 ) error
 
+// FillSimulation определяет модель исполнения одной фазы стратегии.
+type FillSimulation func(FillInput) (backtest.BaselineFillBatchResult, error)
+
 // FillInput задаёт явные параметры локальной симуляции полного baseline-пакета.
 type FillInput struct {
 	Symbols               []string
@@ -44,6 +47,16 @@ type FillInput struct {
 
 // SimulateBaselineFills строит атомарный пакет fill без сетевого исполнения.
 func SimulateBaselineFills(in FillInput) (backtest.BaselineFillBatchResult, error) {
+	return simulatePaperFills(in, planner.ProjectBaselineDeltas, backtest.ApplyFullBaselineFillBatch)
+}
+
+// SimulateResetCloseFills оценивает виртуальные продажи по проверенному закрывающему плану.
+func SimulateResetCloseFills(in FillInput) (backtest.BaselineFillBatchResult, error) {
+	return simulatePaperFills(in, planner.ProjectPaperResetCloseDeltas, backtest.ApplyFullPaperResetClose)
+}
+
+// simulatePaperFills сохраняет общие цены исполнения, комиссии и правила инструмента для выбранной проекции.
+func simulatePaperFills(in FillInput, project func([]string, model.TradePlan, map[string]planner.MarketDeltaRules) (planner.DeltaProjection, error), apply func(backtest.BaselineFillBatchInput) (backtest.BaselineFillBatchResult, error)) (backtest.BaselineFillBatchResult, error) {
 	symbols, err := normalizeSymbols(in.Symbols)
 	if err != nil || !exactKeys(symbols, in.Rules) || !exactKeys(symbols, in.Positions) || !exactKeys(symbols, in.ReferencePrices) {
 		return fillFailure(ErrFillModel)
@@ -68,7 +81,7 @@ func SimulateBaselineFills(in FillInput) (backtest.BaselineFillBatchResult, erro
 	if in.Admission == nil {
 		return fillFailure(ErrFillModel)
 	}
-	projection, err := planner.ProjectBaselineDeltas(symbols, in.Plan, in.Rules)
+	projection, err := project(symbols, in.Plan, in.Rules)
 	if err != nil {
 		return fillFailure(err)
 	}
@@ -138,7 +151,7 @@ func SimulateBaselineFills(in FillInput) (backtest.BaselineFillBatchResult, erro
 			Quantity: delta.CandidateQty, ExecutionPrice: price, FeeUSDT: fee,
 		})
 	}
-	result, err := backtest.ApplyFullBaselineFillBatch(backtest.BaselineFillBatchInput{
+	result, err := apply(backtest.BaselineFillBatchInput{
 		Symbols: symbols, Plan: in.Plan, Rules: in.Rules, WalletUSDT: in.WalletUSDT, Positions: in.Positions, Fills: fills,
 	})
 	if err != nil {

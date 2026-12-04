@@ -36,6 +36,7 @@ type CycleInput struct {
 	FormulaID   string
 	PlanBuilder PlanBuilder
 	Admission   FillAdmission
+	Simulation  FillSimulation
 }
 
 // PreparedCycle хранит проверенный финансовый вход.
@@ -151,7 +152,11 @@ func prepareCycle(in CycleInput) (PreparedCycle, error) {
 			return PreparedCycle{}, ErrPaperCycle
 		}
 	}
-	batch, err := SimulateBaselineFills(FillInput{Symbols: v.Symbols, Plan: d.Plan, Rules: in.Profile.Parameters.Rules, WalletUSDT: d.Cutoff.WalletUSDT, Positions: d.Cutoff.Positions, ReferencePrices: snapshot.Prices(), FeeRate: in.Profile.Parameters.FeeRate, SlippageRate: in.Profile.Parameters.SlippageRate, Admission: in.Admission})
+	simulate := in.Simulation
+	if simulate == nil {
+		simulate = SimulateBaselineFills
+	}
+	batch, err := simulate(FillInput{Symbols: v.Symbols, Plan: d.Plan, Rules: in.Profile.Parameters.Rules, WalletUSDT: d.Cutoff.WalletUSDT, Positions: d.Cutoff.Positions, ReferencePrices: snapshot.Prices(), FeeRate: in.Profile.Parameters.FeeRate, SlippageRate: in.Profile.Parameters.SlippageRate, Admission: in.Admission})
 	if err != nil {
 		return PreparedCycle{}, err
 	}
@@ -178,12 +183,20 @@ func accountState(state paperwire.PortfolioState, d paperwire.CycleDocument, mar
 
 // DecodePreparedCycle повторяет финансовую подготовку сохранённых исходных данных.
 func DecodePreparedCycle(raw []byte, previous *ResolvedCycle, builder PlanBuilder, admission FillAdmission) (PreparedCycle, error) {
+	return DecodePreparedCycleWithSimulation(raw, previous, builder, admission, SimulateBaselineFills)
+}
+
+// DecodePreparedCycleWithSimulation воспроизводит канонический вход с явно выбранной моделью исполнения.
+func DecodePreparedCycleWithSimulation(raw []byte, previous *ResolvedCycle, builder PlanBuilder, admission FillAdmission, simulate FillSimulation) (PreparedCycle, error) {
+	if simulate == nil {
+		return PreparedCycle{}, ErrPaperCycle
+	}
 	record, err := paperwire.DecodeInputRecord(raw)
 	if err != nil {
 		return PreparedCycle{}, errors.Join(ErrPaperCycle, err)
 	}
 	d := record.Values()
-	prepared, err := PrepareCycle(CycleInput{Run: d.Run, Sequence: d.Sequence, Previous: previous, Purpose: d.Purpose, Profile: d.Profile, Observation: d.Observation, FormulaID: d.Plan.Metadata().FormulaID, PlanBuilder: builder, Admission: admission})
+	prepared, err := PrepareCycle(CycleInput{Run: d.Run, Sequence: d.Sequence, Previous: previous, Purpose: d.Purpose, Profile: d.Profile, Observation: d.Observation, FormulaID: d.Plan.Metadata().FormulaID, PlanBuilder: builder, Admission: admission, Simulation: simulate})
 	if err != nil {
 		return PreparedCycle{}, err
 	}

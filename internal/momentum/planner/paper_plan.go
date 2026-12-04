@@ -47,3 +47,67 @@ func BuildBaselinePaperPlan(purpose string, metadata model.PlanMetadata, snapsho
 	}
 	return model.NewTradePlan(model.PlanInput{Snapshot: snapshot, Metadata: metadata, Targets: targets})
 }
+
+// BuildResetPaperClosePlan строит первую ревизию с нулевыми целями и проверяет исходные данные ROC.
+func BuildResetPaperClosePlan(purpose string, meta model.PlanMetadata, snapshot model.PortfolioSnapshot, series map[string][]data.DailyClose, rules map[string]MarketDeltaRules, _ model.Decimal) (model.TradePlan, error) {
+	if snapshot.Environment() != "paper" || meta.ProfileID != "isolated_weekly_reset" || meta.FormulaID != "close" || meta.Revision != 1 || meta.PreviousHash != "" {
+		return model.TradePlan{}, ErrInvalidDeltaPlan
+	}
+	symbols := make([]string, 0, len(rules))
+	for s := range rules {
+		symbols = append(symbols, s)
+	}
+	slices.Sort(symbols)
+	switch purpose {
+	case "rebalance":
+		for _, s := range symbols {
+			if len(series[s]) != BaselinePaperDailyBars {
+				return model.TradePlan{}, ReasonInvalidResetInput
+			}
+		}
+		if _, err := ROC30(symbols, series, meta.ScheduledAt); err != nil {
+			return model.TradePlan{}, err
+		}
+	case "close-all":
+	default:
+		return model.TradePlan{}, ErrInvalidDeltaPlan
+	}
+	targets, err := ResetCloseTargets(symbols, snapshot)
+	if err != nil {
+		return model.TradePlan{}, err
+	}
+	return model.NewTradePlan(model.PlanInput{Snapshot: snapshot, Metadata: meta, Targets: targets})
+}
+
+// AdmitResetPaperClose проверяет закрывающую ревизию и все цены её виртуального исполнения.
+func AdmitResetPaperClose(plan model.TradePlan, rules map[string]MarketDeltaRules, fee model.Decimal, buy, sell map[string]model.Decimal) error {
+	targets := plan.Targets()
+	symbols := make([]string, 0, len(targets))
+	for _, target := range targets {
+		symbols = append(symbols, target.Symbol)
+	}
+	if sign, err := fee.Cmp(model.Zero()); err != nil || sign < 0 || !exactExecutionPriceKeys(symbols, buy) || !exactExecutionPriceKeys(symbols, sell) {
+		return ErrInvalidDeltaPlan
+	}
+	for _, s := range symbols {
+		if validExecutionPrice(buy[s]) != nil || validExecutionPrice(sell[s]) != nil {
+			return ErrInvalidBaselineExecutionPrices
+		}
+	}
+	_, err := ProjectPaperResetCloseDeltas(symbols, plan, rules)
+	return err
+}
+
+// ProjectPaperResetCloseDeltas принимает только нулевые цели первой закрывающей Paper-ревизии.
+func ProjectPaperResetCloseDeltas(symbols []string, plan model.TradePlan, rules map[string]MarketDeltaRules) (DeltaProjection, error) {
+	m := plan.Metadata()
+	if plan.Snapshot().Environment() != "paper" || m.ProfileID != "isolated_weekly_reset" || m.FormulaID != "close" || m.Revision != 1 || m.PreviousHash != "" {
+		return DeltaProjection{}, ErrInvalidDeltaPlan
+	}
+	for _, target := range plan.Targets() {
+		if cmp, err := target.Quantity.Cmp(model.Zero()); err != nil || cmp != 0 {
+			return DeltaProjection{}, ErrInvalidDeltaPlan
+		}
+	}
+	return projectDeltas(symbols, plan, rules)
+}
