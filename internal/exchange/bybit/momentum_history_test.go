@@ -136,3 +136,17 @@ func TestHistoryRefusesMainnet(t *testing.T) {
 		t.Fatalf("transactions on mainnet: %v", err)
 	}
 }
+
+// TestTransactionTradeAmountsPresence отличает пустые суммы от подтверждённых нулей и сохраняет пустой funding.
+func TestTransactionTradeAmountsPresence(t *testing.T) {
+	at := time.UnixMilli(1700000000000).UTC()
+	for _, missing := range []string{"", "fee", "cashFlow", "change"} {
+		row := map[string]string{"id": "tx", "type": "TRADE", "transactionTime": "1700000000000", "currency": "USDT", "cashFlow": "0", "change": "0", "fee": "0", "funding": ""}
+		delete(row, missing)
+		client, _ := historyServer(t, map[string]any{"/v5/account/transaction-log": map[string]any{"nextPageCursor": "", "list": []any{row}}})
+		p, err := client.MomentumTransactions(t.Context(), HistoryWindow{Start: at, End: at})
+		if err != nil || len(p.Items) != 1 || p.Items[0].TradeAmountsPresent != (missing == "") {
+			t.Fatalf("поле %s неотличимо от нуля: %v", missing, err)
+		}
+	}
+}
