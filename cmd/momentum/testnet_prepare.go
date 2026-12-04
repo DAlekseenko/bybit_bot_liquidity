@@ -101,6 +101,9 @@ func runTestnetPrepare(ctx context.Context, args []string, out io.Writer, rt pap
 	if found {
 		return readPreparedTestnetPlan(ctx, db, out, pending, hash, scheduled)
 	}
+	if !v.Testnet.TradingEnabled {
+		return errors.New("disabled testnet configuration cannot reserve an executable weekly plan")
+	}
 	inWindow := func() bool { at := rt.now().UTC(); return !at.Before(scheduled) && at.Before(scheduled.Add(*window)) }
 	if !inWindow() {
 		return errors.New("outside approved weekly preparation window")

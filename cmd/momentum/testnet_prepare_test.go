@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,7 +98,15 @@ func (m *prepareMarket) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // TestPrepareTestnetWeekly собирает публичные сигналы и проводит реальную подготовку первого плана через CLI.
 func TestPrepareTestnetWeekly(t *testing.T) {
-	const path = "../../configs/momentum.testnet.example.yaml"
+	const example = "../../configs/momentum.testnet.example.yaml"
+	raw, err := os.ReadFile(example)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "testnet.yaml")
+	if err := os.WriteFile(path, bytes.Replace(raw, []byte("trading_enabled: false"), []byte("trading_enabled: true"), 1), 0600); err != nil {
+		t.Fatal(err)
+	}
 	db := testJournal(t)
 	ctx := t.Context()
 	t.Setenv("MOMENTUM_TESTNET_API_KEY", "fake")
@@ -115,7 +125,7 @@ func TestPrepareTestnetWeekly(t *testing.T) {
 		t.Fatal(err, m.calls)
 	}
 	args := []string{"testnet", "prepare", "-config", path, "-signals", receipt.BatchHash, "-scheduled", slot.Format(time.RFC3339), "-fee-rate", "0.001", "-window", "10m", "-timeout", "30s"}
-	for _, v := range []string{"uid", "foreign", "changed", "old", "future", "missing", "fee", "date", "window"} {
+	for _, v := range []string{"disabled", "uid", "foreign", "changed", "old", "future", "missing", "fee", "date", "window"} {
 		t.Run(v, func(t *testing.T) {
 			m.variant = v
 			m.calls = 0
@@ -127,12 +137,20 @@ func TestPrepareTestnetWeekly(t *testing.T) {
 				bad[9] = "-0.001"
 			case "date":
 				bad[7] = slot.AddDate(0, 0, -1).Format(time.RFC3339)
+			case "disabled":
+				bad[3] = example
 			case "window":
 				bad[11] = "30s"
 			}
 			out.Reset()
 			if err := dispatch(ctx, bad, &out, rt); err == nil || out.Len() != 0 {
 				t.Fatalf("допущен ошибочный план %s %v", out.String(), err)
+			}
+			if v == "disabled" {
+				var reserved int
+				if err := db.QueryRow("SELECT count(*) FROM momentum.rebalance_runs").Scan(&reserved); err != nil || reserved != 0 || m.calls != 0 {
+					t.Fatal("выключенный пример занял слот", reserved, m.calls, err)
+				}
 			}
 			var count int
 			if err := db.QueryRow("SELECT count(*) FROM momentum.plan_revisions").Scan(&count); err != nil || count != 0 {
