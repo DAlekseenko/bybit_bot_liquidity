@@ -64,6 +64,9 @@ func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperR
 	if len(args) > 0 && args[0] == "import-mark" {
 		return runMarkImport(parent, args[1:], stdout, rt.transport)
 	}
+	if len(args) > 0 && args[0] == "freeze-dataset" {
+		return runFreezeDataset(parent, args[1:], stdout)
+	}
 	if len(args) > 0 && args[0] == "backtest" {
 		return runBacktest(parent, args[1:], stdout)
 	}
