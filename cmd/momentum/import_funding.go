@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"bybit_bot_liquidity/internal/exchange/bybit"
-	"bybit_bot_liquidity/internal/momentum/history"
+
 	"bybit_bot_liquidity/internal/momentum/model"
 	"bybit_bot_liquidity/internal/momentum/storage"
 )
@@ -58,7 +58,7 @@ func runFundingImport(parent context.Context, args []string, out io.Writer, tran
 	if _, err := storage.ReadDataset(ctx, db, k.Stream.Environment, k.Stream.DatasetID); err != nil {
 		return err
 	}
-	job, err := history.RunFundingImport(ctx, db, client.GetMomentumFundingPage, k, *limit)
+	job, err := importFundingPages(ctx, db, client.GetMomentumFundingPage, k, *limit)
 	return writeFundingResult(out, job, err)
 }
 
@@ -75,7 +75,7 @@ func writeFundingResult(out io.Writer, job storage.StoredFundingImport, err erro
 		Coverage       string                  `json:"coverage"`
 	}{Action: job.Action, Coverage: "unknown"}
 	switch {
-	case errors.Is(err, history.ErrFundingCommitUnknown):
+	case errors.Is(err, errFundingCommitUnknown):
 		result.Action = "unknown"
 	case job.Action != "":
 		result.Revision, result.NextEnd, result.LastRequestEnd = &job.Revision, job.NextEnd, job.LastRequestEnd

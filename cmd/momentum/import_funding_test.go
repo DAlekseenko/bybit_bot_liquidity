@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"bybit_bot_liquidity/internal/momentum/history"
 	"bybit_bot_liquidity/internal/momentum/storage"
 )
 
@@ -31,7 +30,7 @@ func TestFundingCLIInvalid(t *testing.T) {
 		}
 	}
 	var buf bytes.Buffer
-	if err := writeFundingResult(&buf, storage.StoredFundingImport{}, history.ErrFundingCommitUnknown); !errors.Is(err, history.ErrFundingCommitUnknown) || !strings.Contains(buf.String(), `"action":"unknown"`) || strings.Contains(buf.String(), `"revision"`) {
+	if err := writeFundingResult(&buf, storage.StoredFundingImport{}, errFundingCommitUnknown); !errors.Is(err, errFundingCommitUnknown) || !strings.Contains(buf.String(), `"action":"unknown"`) || strings.Contains(buf.String(), `"revision"`) {
 		t.Fatalf("%s %v", buf.String(), err)
 	}
 }

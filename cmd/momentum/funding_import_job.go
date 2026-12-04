@@ -1,4 +1,4 @@
-package history
+package main
 
 import (
 	"context"
@@ -10,14 +10,14 @@ import (
 	"bybit_bot_liquidity/internal/momentum/storage"
 )
 
-// ErrFundingCommitUnknown означает, что результат записи страницы не подтверждён.
-var ErrFundingCommitUnknown = errors.New("funding import commit outcome unknown")
+// errFundingCommitUnknown означает, что результат записи страницы не подтверждён.
+var errFundingCommitUnknown = errors.New("funding import commit outcome unknown")
 
-// FundingSource получает неподписанную страницу событий в заданном включительном окне.
-type FundingSource func(context.Context, string, int64, int64) (model.FundingPage, error)
+// fundingSource получает неподписанную страницу событий в заданном включительном окне.
+type fundingSource func(context.Context, string, int64, int64) (model.FundingPage, error)
 
-// RunFundingImport возобновляет задание и сохраняет не более maxPages страниц.
-func RunFundingImport(ctx context.Context, db *sql.DB, source FundingSource, key storage.FundingImportWindow, maxPages int) (storage.StoredFundingImport, error) {
+// importFundingPages возобновляет задание и сохраняет не более maxPages страниц.
+func importFundingPages(ctx context.Context, db *sql.DB, source fundingSource, key storage.FundingImportWindow, maxPages int) (storage.StoredFundingImport, error) {
 	if ctx == nil || db == nil || source == nil || maxPages <= 0 || key.Stream.Environment != "testnet" {
 		return storage.StoredFundingImport{}, storage.ErrFundingArgument
 	}
@@ -58,19 +58,19 @@ func saveFundingPage(ctx context.Context, db *sql.DB, previous storage.StoredFun
 	}
 	got, err := storage.ReadFundingImport(ctx, db, previous.Window)
 	if err != nil || !sameFundingObservation(got, want) {
-		return storage.StoredFundingImport{}, errors.Join(ErrFundingCommitUnknown, ctx.Err())
+		return storage.StoredFundingImport{}, errors.Join(errFundingCommitUnknown, ctx.Err())
 	}
 	events := page.Events
 	if len(events) > 0 {
 		rows, err := storage.ReadFundingRange(ctx, db, previous.Window.Stream, events[len(events)-1].FundingTime, events[0].FundingTime, len(events))
 		if err != nil || len(rows) != len(events) {
-			return storage.StoredFundingImport{}, errors.Join(ErrFundingCommitUnknown, ctx.Err())
+			return storage.StoredFundingImport{}, errors.Join(errFundingCommitUnknown, ctx.Err())
 		}
 		for i, row := range rows {
 			want := events[len(events)-1-i]
 			cmp, err := row.Rate.Cmp(want.Rate)
 			if err != nil || cmp != 0 || !row.FundingTime.Equal(want.FundingTime) {
-				return storage.StoredFundingImport{}, ErrFundingCommitUnknown
+				return storage.StoredFundingImport{}, errFundingCommitUnknown
 			}
 		}
 	}
