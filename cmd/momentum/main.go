@@ -40,6 +40,9 @@ func run(args []string, stdout io.Writer, transport http.RoundTripper) error {
 
 // dispatch сохраняет независимые маршруты публичного сбора, backtest и виртуального цикла.
 func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperRuntime) error {
+	if len(args) >= 2 && args[0] == "testnet" && args[1] == "preflight" {
+		return runTestnetPreflight(parent, args[2:], stdout, rt)
+	}
 	if len(args) > 0 && args[0] == "paper" {
 		ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 		defer stop()
