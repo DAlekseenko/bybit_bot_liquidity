@@ -134,7 +134,7 @@ func readEvidencePages[T any](ctx context.Context, req StartupEvidenceRequest, s
 		if err != nil {
 			return err
 		}
-		if page.Items == nil || page.ServerTime.Before(window.End) || seen[page.NextCursor] {
+		if page.Items == nil || page.ServerTime.Before(window.End) || page.ServerTime.After(time.Now()) || seen[page.NextCursor] {
 			return ErrHistoryData
 		}
 		if len(page.Items) > req.MaxRecords-snapshot.RawRecords {
