@@ -76,7 +76,7 @@ func NewBatch(cfg config.Config, cutoff time.Time, windows []Window) (Batch, err
 	}
 	values := checked.Values()
 	c, valid := exactMS(cutoff)
-	if !valid || c%dayMS != 0 || c <= 31*dayMS || len(windows) != 3 || values.Mode != "paper" ||
+	if !valid || c%dayMS != 0 || c <= 31*dayMS || len(windows) != 3 || !SupportsSignalMode(values) ||
 		values.DataSource.Kind != "bybit_testnet_public" || values.DataSource.Environment != "testnet" {
 		return Batch{}, ErrBatch
 	}
@@ -142,6 +142,26 @@ func NewBatch(cfg config.Config, cutoff time.Time, windows []Window) (Batch, err
 	}
 	hash := sha256.Sum256(payload)
 	return Batch{string(payload), hex.EncodeToString(hash[:])}, nil
+}
+
+// SupportsSignalMode разрешает наблюдения для Paper и утверждённого профиля Testnet.
+func SupportsSignalMode(v config.Values) bool {
+	return v.Mode == "paper" || v.Mode == "testnet" && v.Testnet != nil && v.Profile == "baseline_delta_1x" && v.ModelID == "roc30"
+}
+
+// ActiveAt возвращает отдельную карту сигналов для точного cutoff и снимка конфигурации.
+func (b Batch) ActiveAt(cfg config.Config, cutoff time.Time) (map[string]bool, error) {
+	var doc wireBatch
+	_, hash, err := cfg.Snapshot()
+	if err != nil || b.hash == "" || json.Unmarshal(b.Payload(), &doc) != nil ||
+		doc.ConfigHash != hash || !time.UnixMilli(doc.CutoffMS).Equal(cutoff) {
+		return nil, ErrBatch
+	}
+	active := make(map[string]bool, len(doc.Signals))
+	for _, flag := range doc.Signals {
+		active[flag.Symbol] = flag.Active
+	}
+	return active, nil
 }
 
 // Payload возвращает отдельную копию канонического документа без изменяемых aliases.
