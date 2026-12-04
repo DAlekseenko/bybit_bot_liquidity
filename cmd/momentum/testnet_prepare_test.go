@@ -16,6 +16,7 @@ import (
 
 	"bybit_bot_liquidity/internal/momentum/config"
 	"bybit_bot_liquidity/internal/momentum/storage"
+	"bybit_bot_liquidity/internal/momentum/storage/pgtest"
 )
 
 type prepareMarket struct {
@@ -146,15 +147,12 @@ func TestPrepareTestnetWeekly(t *testing.T) {
 			if err := dispatch(ctx, bad, &out, rt); err == nil || out.Len() != 0 {
 				t.Fatalf("допущен ошибочный план %s %v", out.String(), err)
 			}
-			if v == "disabled" {
-				var reserved int
-				if err := db.QueryRow("SELECT count(*) FROM momentum.rebalance_runs").Scan(&reserved); err != nil || reserved != 0 || m.calls != 0 {
-					t.Fatal("выключенный пример занял слот", reserved, m.calls, err)
-				}
+			runs, revisions, err := pgtest.PlanCounts(ctx, db, "")
+			if err != nil || revisions != 0 {
+				t.Fatal("проверка отсутствия плана", revisions, err)
 			}
-			var count int
-			if err := db.QueryRow("SELECT count(*) FROM momentum.plan_revisions").Scan(&count); err != nil || count != 0 {
-				t.Fatal("сохранён план", count, err)
+			if v == "disabled" && (runs != 0 || m.calls != 0) {
+				t.Fatal("выключенный пример занял слот", runs, m.calls)
 			}
 		})
 	}
@@ -232,9 +230,9 @@ func TestPrepareTestnetWeekly(t *testing.T) {
 	if lhs.err != nil || rhs.err != nil || lhs.plan.PlanHash == "" || lhs.plan.PlanHash != rhs.plan.PlanHash || lhs.plan.RunID == first.RunID {
 		t.Fatal(lhs, rhs)
 	}
-	var plans int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM momentum.plan_revisions WHERE run_id=$1", lhs.plan.RunID).Scan(&plans); err != nil || plans != 1 {
-		t.Fatal(plans, err)
+	runs, revisions, err := pgtest.PlanCounts(ctx, db, lhs.plan.RunID)
+	if err != nil || runs != 1 || revisions != 1 {
+		t.Fatal(runs, revisions, err)
 	}
 
 }
