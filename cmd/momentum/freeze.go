@@ -18,11 +18,15 @@ import (
 
 // runFreezeDataset публикует локальный снимок исторических данных и выводит его проверенный SHA.
 func runFreezeDataset(parent context.Context, args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "funding-coverage" {
+		return runFrozenFundingCoverage(parent, args[1:], out)
+	}
 	flags := flag.NewFlagSet("freeze-dataset", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	req := history.FreezeRequest{Source: data.ManifestSource{Source: "bybit_v5", Category: "linear"}}
 	flags.StringVar(&req.Source.Environment, "environment", "", "")
 	flags.StringVar(&req.Source.DatasetID, "dataset", "", "")
+	schedule := flags.String("funding-schedule", "", "")
 	symbols := flags.String("symbols", "", "")
 	start, end := flags.String("start", "", ""), flags.String("end", "", "")
 	loaded := flags.String("loaded-at", "", "")
@@ -62,6 +66,12 @@ func runFreezeDataset(parent context.Context, args []string, out io.Writer) erro
 	req.Assumptions, err = os.ReadFile(*assumptions)
 	if err != nil {
 		return errors.New("cannot read local model assumptions")
+	}
+	if *schedule != "" {
+		req.ExpectedFunding, err = readFundingSchedule(*schedule, req)
+		if err != nil {
+			return err
+		}
 	}
 	db, err := storage.OpenMomentumPostgres(ctx, os.Getenv("MOMENTUM_POSTGRES_DSN"))
 	if err != nil {
