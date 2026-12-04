@@ -9,9 +9,10 @@ import (
 
 // TestnetRecoverySession удерживает одну проверку startup на собственном backend владельца.
 type TestnetRecoverySession struct {
-	owner  *ExecutionOwner
-	scope  ControlScope
-	active bool
+	owner    *ExecutionOwner
+	scope    ControlScope
+	active   bool
+	verified testnetPlanStamp
 }
 
 // BeginTestnetRecovery блокирует Permit ещё до обращения к источникам startup.
@@ -90,6 +91,7 @@ func (s *TestnetRecoverySession) Complete(ctx context.Context, p TestnetRepairPr
 	if observedAt.After(now) || now.Sub(observedAt) > cfg.MaxDataAge {
 		return ErrTestnetRepairsStale
 	}
+	s.verified = testnetPlanStamp{runID: p.Facts.Binding.RunID, planHash: p.Facts.Binding.Plan.Plan.Hash(), configHash: p.Facts.Binding.ConfigHash, control: p.Facts.Binding.Control, observedAt: observedAt, maxAge: cfg.MaxDataAge}
 	s.active = false
 	o.reconcile = false
 	return nil
