@@ -124,6 +124,11 @@ func projectProgress(p PreparedCycle, fills []model.ConfirmedFill) (Progress, er
 	if p.Hash() == "" {
 		return Progress{}, ErrPaperProgress
 	}
+	return projectPhase(p.Hash(), p.input.Values(), fills)
+}
+
+// projectPhase воспроизводит одну ревизию по её собственному seed и исходному портфелю.
+func projectPhase(hash string, d paperwire.CycleDocument, fills []model.ConfirmedFill) (Progress, error) {
 	if len(fills) > paperwire.MaxActualFillRecords {
 		return Progress{}, paperwire.ErrPaperResourceLimit
 	}
@@ -134,8 +139,6 @@ func projectProgress(p PreparedCycle, fills []model.ConfirmedFill) (Progress, er
 		}
 		pending[fill.ExecutionID] = fill
 	}
-	hash := p.Hash()
-	d := p.input.Values()
 	result := Progress{state: d.Cutoff, complete: true}
 	stopped := false
 	for index, intent := range d.Fills {
@@ -204,6 +207,12 @@ func projectProgress(p PreparedCycle, fills []model.ConfirmedFill) (Progress, er
 
 // SealResolution повторяет финансовую проекцию перед sealing receipt.
 func SealResolution(p PreparedCycle, fills []model.ConfirmedFill, disposition ResolutionDisposition) (ResolvedCycle, error) {
+	if p.Hash() != "" {
+		d := p.input.Values()
+		if d.Purpose.Kind == "rebalance" && d.Run.Config.Values().Profile == "isolated_weekly_reset" {
+			return sealResetResolution(p, fills, disposition)
+		}
+	}
 	progress, err := ProjectProgress(p, fills)
 	if err != nil {
 		return ResolvedCycle{}, err

@@ -44,7 +44,11 @@ func EncodeResolutionRecord(d ResolutionDocument, input InputRecord) (Resolution
 	if len(d.Fills) > MaxActualFillRecords || len(d.Remaining) > MaxArrayItems || len(d.ActualAfter.Positions) > MaxArrayItems {
 		return ResolutionRecord{}, resource()
 	}
-	w := resolutionWire{Format: "momentum/paper-cycle-resolution/v1", InputHash: d.InputHash, RunID: d.RunID, PlanHash: d.PlanHash,
+	format := "momentum/paper-cycle-resolution/v1"
+	if weeklyResetResolution(input) {
+		format = "momentum/paper-reset-resolution/v1"
+	}
+	w := resolutionWire{Format: format, InputHash: d.InputHash, RunID: d.RunID, PlanHash: d.PlanHash,
 		Disposition: d.Kind, ResolvedAt: instant{d.ResolvedAt}, ControlRevision: strconv.FormatUint(d.ControlRevision, 10), CommandID: d.CommandID}
 	measured, err := countResolution(d, w)
 	if err != nil {
@@ -89,7 +93,7 @@ func DecodeResolutionRecord(raw []byte, input InputRecord) (ResolutionRecord, er
 	if err != nil {
 		return ResolutionRecord{}, err
 	}
-	if w.Format != "momentum/paper-cycle-resolution/v1" || !bytes.Equal(r.payload, raw) {
+	if !bytes.Equal(r.payload, raw) {
 		return ResolutionRecord{}, invalid("resolution canonical bytes")
 	}
 	return r, nil
