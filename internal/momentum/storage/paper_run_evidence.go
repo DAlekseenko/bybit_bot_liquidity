@@ -77,9 +77,14 @@ func readPaperRunEvidence(ctx context.Context, tx *sql.Tx, scope ControlScope, r
 	if err != nil {
 		return PaperRunEvidence{}, evidenceReadError(err)
 	}
-	rows, err := readPaperExecutionRows(ctx, tx, scope, run)
-	if err != nil {
-		return PaperRunEvidence{}, evidenceReadError(err)
+	var rows PaperExecutionRows
+	if life.reset != nil {
+		rows = *life.reset.historicalRows
+	} else {
+		rows, err = readPaperExecutionRows(ctx, tx, scope, run)
+		if err != nil {
+			return PaperRunEvidence{}, evidenceReadError(err)
+		}
 	}
 	if rows.Scope != scope || rows.RunID != run || life.Scope != scope || life.RunID != run || !boundPaperExecution(rows, life) {
 		return PaperRunEvidence{}, ErrPaperRunEvidenceCorrupt
@@ -107,6 +112,14 @@ func boundPaperExecution(rows PaperExecutionRows, life PaperRunLifecycle) bool {
 	}
 	if !life.InputFound {
 		return false
+	}
+	if life.reset != nil {
+		for _, intent := range rows.intents {
+			if intent.PlanHash != life.reset.ClosePlan.Hash() && intent.PlanHash != life.reset.OpenPlan.Hash() {
+				return false
+			}
+		}
+		return true
 	}
 	fills := life.Input.Values().Fills
 	expected := make(map[string]bool, len(fills))
