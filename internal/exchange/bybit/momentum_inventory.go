@@ -56,6 +56,9 @@ func collectMomentumPages[T any](ctx context.Context, c *Client, path string, ba
 		if err != nil {
 			return nil, time.Time{}, err
 		}
+		if server.After(time.Now()) {
+			return nil, time.Time{}, fmt.Errorf("%w: future inventory page timestamp", ErrMalformedAccountData)
+		}
 		if result.Category != linearCategory || result.List == nil || result.NextPageCursor == nil {
 			return nil, time.Time{}, fmt.Errorf("%w: incomplete page metadata", ErrMalformedAccountData)
 		}

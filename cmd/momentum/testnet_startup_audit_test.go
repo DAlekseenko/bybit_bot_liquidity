@@ -19,6 +19,7 @@ import (
 	"bybit_bot_liquidity/internal/momentum/model"
 	"bybit_bot_liquidity/internal/momentum/recovery"
 	"bybit_bot_liquidity/internal/momentum/storage"
+	"bybit_bot_liquidity/internal/momentum/storage/pgtest"
 )
 
 // auditTransport имитирует подтверждение UID и пустые завершённые страницы текущего счёта.
@@ -29,6 +30,7 @@ type auditTransport struct {
 	paths      []string
 	order      map[string]any
 	marketRows map[string][]any
+	futurePath string
 }
 
 // RoundTrip проверяет Testnet-хост, подпись и все вызовы биржевого reader.
@@ -53,11 +55,23 @@ func (f *auditTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	default:
 		f.t.Fatal("неожиданный приватный путь", r.URL.Path)
 	}
-	wire, err := json.Marshal(map[string]any{"retCode": 0, "time": f.at.UnixMilli(), "result": result})
+	stamp := f.at
+	if r.URL.Path == f.futurePath {
+		stamp = stamp.Add(24 * time.Hour)
+	}
+	wire, err := json.Marshal(map[string]any{"retCode": 0, "time": stamp.UnixMilli(), "result": result})
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(wire))), Header: http.Header{}, Request: r}, nil
+}
+
+// auditCheck прерывает тест при ошибке подготовки или чтения проверочного набора.
+func auditCheck(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // auditFixture сохраняет проверяемые config, run, план и control в одноразовой БД.
@@ -65,36 +79,29 @@ func auditFixture(t *testing.T, enabled bool) (*sql.DB, startupAuditRequest) {
 	t.Helper()
 	db := testJournal(t)
 	ctx := t.Context()
-	check := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	check(storage.MigrateMomentumPostgres(ctx, db))
+	auditCheck(t, storage.MigrateMomentumPostgres(ctx, db))
 	raw, err := os.ReadFile("../../configs/momentum.testnet.example.yaml")
-	check(err)
+	auditCheck(t, err)
 	mode := "HALTED"
 	if enabled {
 		raw = []byte(strings.Replace(string(raw), "trading_enabled: false", "trading_enabled: true", 1))
 		mode = "ACTIVE"
 	}
 	cfg, err := config.Parse(raw)
-	check(err)
+	auditCheck(t, err)
 	value := cfg.Values()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	run, err := storage.CreateOrReadRebalanceRun(ctx, db, storage.RebalanceRunInput{RunID: "audit-run", StrategyID: value.StrategyID, AccountID: value.Testnet.AccountID, ScheduledAt: now, Config: cfg})
-	check(err)
+	auditCheck(t, err)
 	one, err := model.ParseAmount("1")
-	check(err)
+	auditCheck(t, err)
 	snap, err := model.NewPortfolioSnapshot(model.SnapshotInput{Environment: "testnet", AccountID: run.AccountID, ConfigVersion: "v1", CapturedAt: now, Equity: one, Prices: map[string]model.Decimal{"BTCUSDT": one}})
-	check(err)
+	auditCheck(t, err)
 	plan, err := model.NewTradePlan(model.PlanInput{Snapshot: snap, Metadata: model.PlanMetadata{RunID: run.RunID, StrategyID: run.StrategyID, ProfileID: value.Profile, ModelID: value.ModelID, FormulaID: "fixture", ConfigHash: run.ConfigHash, ScheduledAt: now, EquityCutoffAt: now, Revision: 1}, Targets: []model.Target{{Symbol: "BTCUSDT", Quantity: one}}})
-	check(err)
+	auditCheck(t, err)
 	_, err = storage.StorePlanRevision(ctx, db, plan)
-	check(err)
-	_, err = db.ExecContext(ctx, `INSERT INTO momentum.control_revisions(environment,account_id,strategy_id,revision,mode,action,actor,reason,config_hash) VALUES ('testnet',$1,$2,1,$4,'INITIALIZE','SYSTEM','audit fixture',decode($3,'hex'))`, run.AccountID, run.StrategyID, run.ConfigHash, mode)
-	check(err)
+	auditCheck(t, err)
+	auditCheck(t, pgtest.SeedAuditControl(ctx, db, run.AccountID, run.StrategyID, run.ConfigHash, mode))
 	account := bybit.StartupAccountMapping{AccountID: run.AccountID, UID: "42"}
 	source := auditSource{Environment: "testnet", Account: account, Reference: "server-receipt-01"}
 	return db, startupAuditRequest{Scope: storage.ControlScope{Environment: "testnet", AccountID: run.AccountID, StrategyID: run.StrategyID}, RunID: run.RunID, PlanHash: plan.Hash(), Account: account, Baseline: source, Coverage: source, AsOf: now.Add(-time.Minute), End: now, CoveredFrom: now.Add(-time.Hour), CoveredUntil: now, Positions: map[string]model.Decimal{}, Limits: storage.TestnetFactsLimits{MaxIntents: 10, MaxFills: 10}, MaxPages: 20, MaxRecords: 100}
@@ -103,14 +110,12 @@ func auditFixture(t *testing.T, enabled bool) (*sql.DB, startupAuditRequest) {
 // TestReadTestnetStartupAudit вызывает координатор с реальными readers PostgreSQL и fake HTTP.
 func TestReadTestnetStartupAudit(t *testing.T) {
 	db, r := auditFixture(t, false)
-	for _, mode := range []string{"complete", "foreign-position", "missing-baseline", "wrong-uid", "wrong-baseline", "coverage", "future-server", "stale", "legacy", "stale-plan"} {
+	for _, mode := range []string{"complete", "foreign-position", "missing-baseline", "wrong-uid", "wrong-baseline", "coverage", "future-server", "future-inventory", "future-history", "stale", "legacy", "stale-plan"} {
 		t.Run(mode, func(t *testing.T) {
 			req := r
 			fake := &auditTransport{t: t, uid: 42, at: req.End}
 			client, err := bybit.NewAuthenticatedClient(testnetOrigin, "fake-key", "fake-secret", &http.Client{Transport: fake})
-			if err != nil {
-				t.Fatal(err)
-			}
+			auditCheck(t, err)
 			want := ""
 			switch mode {
 			case "foreign-position":
@@ -134,7 +139,10 @@ func TestReadTestnetStartupAudit(t *testing.T) {
 				want = string(execution.FindingStalePlan)
 			case "future-server":
 				fake.at = req.End.Add(24 * time.Hour)
-				want = "broker_evidence_stale"
+				want = "broker_evidence_unavailable"
+			case "future-inventory", "future-history":
+				fake.futurePath = map[string]string{"future-inventory": "/v5/order/realtime", "future-history": "/v5/account/transaction-log"}[mode]
+				want = "broker_evidence_unavailable"
 			case "stale":
 				req.End = req.AsOf.Add(-time.Hour)
 				req.AsOf = req.End.Add(-time.Hour)
@@ -144,9 +152,7 @@ func TestReadTestnetStartupAudit(t *testing.T) {
 			case "legacy":
 				q, _ := model.ParseQty("1")
 				link, err := execution.OrderLinkID(r.PlanHash, 1, "BTCUSDT", execution.LegIncrease)
-				if err != nil {
-					t.Fatal(err)
-				}
+				auditCheck(t, err)
 				it := storage.OrderIntent{IntentID: "i", Environment: "testnet", AccountID: r.Account.AccountID, RunID: r.RunID, PlanRevision: 1, PlanHash: r.PlanHash, OrderLinkID: link, Symbol: "BTCUSDT", Side: model.FillBuy, Quantity: q}
 				if err := storage.RecordOrderIntent(t.Context(), db, it); err != nil {
 					t.Fatal(err)
@@ -233,34 +239,28 @@ func TestReadTestnetStartupAuditRepair(t *testing.T) {
 	db, r := auditFixture(t, false)
 	ctx := t.Context()
 	link, err := execution.OrderLinkID(r.PlanHash, 1, "BTCUSDT", execution.LegIncrease)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auditCheck(t, err)
 	q, _ := model.ParseQty("1")
 	it := storage.OrderIntent{IntentID: "sent", Environment: r.Scope.Environment, AccountID: r.Account.AccountID, RunID: r.RunID, PlanRevision: 1, PlanHash: r.PlanHash, OrderLinkID: link, Symbol: "BTCUSDT", Side: model.FillBuy, Quantity: q}
 	if err := storage.RecordOrderIntent(ctx, db, it); err != nil {
 		t.Fatal(err)
 	}
 	a, err := storage.BeginTestnetSendAttempt(ctx, db, it.Environment, it.AccountID, link, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auditCheck(t, err)
 	r.End = a.StartedAt.Truncate(time.Millisecond).Add(time.Millisecond)
 	r.CoveredUntil = r.End
 	time.Sleep(time.Until(r.End))
 	stamp := strconv.FormatInt(a.StartedAt.UnixMilli(), 10)
 	fake := &auditTransport{t: t, uid: 42, at: r.End, order: map[string]any{"orderId": "exchange", "orderLinkId": link, "symbol": it.Symbol, "side": "Buy", "positionIdx": 0, "orderStatus": "New", "qty": "1", "leavesQty": "1", "price": "0", "reduceOnly": false, "closeOnTrigger": false, "cumExecQty": "0", "createdTime": stamp, "updatedTime": stamp}}
 	client, err := bybit.NewAuthenticatedClient(testnetOrigin, "fake-key", "fake-secret", &http.Client{Transport: fake})
-	if err != nil {
-		t.Fatal(err)
-	}
+	auditCheck(t, err)
 	got := readTestnetStartupAudit(ctx, db, client, r)
 	if got.verifiedPositions != nil || got.verifiedOrders != nil || len(got.Findings) != 0 || len(got.Repairs) != 1 || got.Repairs[0].State != execution.StateAcknowledged || got.Repairs[0].OrderLinkID != link {
 		t.Fatalf("предложение восстановления %+v", got)
 	}
-	var state string
-	if err := db.QueryRowContext(ctx, "SELECT state FROM momentum.order_intents WHERE order_link_id=$1", link).Scan(&state); err != nil || state != "SENT" {
-		t.Fatalf("аудит изменил запись: %s %v", state, err)
+	facts, err := storage.ReadTestnetAccountFacts(ctx, db, r.Scope, r.RunID, r.Limits)
+	if err != nil || len(facts.Intents) != 1 || facts.Intents[0].OrderLinkID != link || facts.Intents[0].State != "SENT" {
+		t.Fatalf("аудит изменил intent: %+v %v", facts.Intents, err)
 	}
 }
 
@@ -268,15 +268,11 @@ func TestReadTestnetStartupAuditRepair(t *testing.T) {
 func supersedeAuditPlan(t *testing.T, db *sql.DB, r startupAuditRequest) string {
 	t.Helper()
 	old, err := storage.ReadPlanRevision(t.Context(), db, r.RunID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	auditCheck(t, err)
 	meta := old.Plan.Metadata()
 	meta.Revision, meta.PreviousHash = 2, old.Plan.Hash()
 	next, err := model.NewTradePlan(model.PlanInput{Metadata: meta, Snapshot: old.Plan.Snapshot(), Targets: old.Plan.Targets()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	auditCheck(t, err)
 	if _, err = storage.StorePlanRevision(t.Context(), db, next); err != nil {
 		t.Fatal(err)
 	}
