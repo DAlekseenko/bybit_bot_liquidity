@@ -144,7 +144,7 @@ jobs:
 
   postgres-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 5
     needs: postgres-suites
     if: always()
     steps:
