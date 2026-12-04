@@ -23,7 +23,7 @@ const (
 // ReadBatch строит канонический пакет из публичного времени и подтверждённых свечей.
 func ReadBatch(ctx context.Context, cfg config.Config, transport http.RoundTripper) (signals.Batch, time.Time, error) {
 	values := cfg.Values()
-	if values.Mode != "paper" || values.ModelID != "roc30" || values.DataSource.Kind != "bybit_testnet_public" || values.DataSource.Environment != "testnet" {
+	if !signals.SupportsSignalMode(values) || values.ModelID != "roc30" || values.DataSource.Kind != "bybit_testnet_public" || values.DataSource.Environment != "testnet" {
 		return signals.Batch{}, time.Time{}, errors.New("unsupported Momentum collection configuration")
 	}
 	if err := ctx.Err(); err != nil {

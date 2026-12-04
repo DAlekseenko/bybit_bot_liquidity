@@ -190,3 +190,44 @@ func loadPaperConfig(t *testing.T) config.Config {
 	}
 	return cfg
 }
+
+// TestReadBatchTestnet связывает unsigned ROC30 с конфигурацией оператора и точным cutoff.
+func TestReadBatchTestnet(t *testing.T) {
+	cfg, err := config.Load("../../../configs/momentum.testnet.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixtureTransport{t: t}
+	b, at, err := ReadBatch(t.Context(), cfg, f)
+	if err != nil || len(f.calls) != 4 {
+		t.Fatalf("публичный сбор: %v %v", err, f.calls)
+	}
+	restored, err := signals.DecodeBatch(b.Payload())
+	if err != nil || b.Hash() != restored.Hash() {
+		t.Fatal("восстановление сигналов", err)
+	}
+	flags, err := restored.ActiveAt(cfg, at)
+	if err != nil || len(flags) != 3 || !flags["BTCUSDT"] || flags["ETHUSDT"] || flags["HYPEUSDT"] {
+		t.Fatal(flags, err)
+	}
+	delete(flags, "BTCUSDT")
+	again, err := restored.ActiveAt(cfg, at)
+	if err != nil || !again["BTCUSDT"] {
+		t.Fatal("изменился сохранённый флаг", err)
+	}
+	for _, tc := range []struct {
+		batch signals.Batch
+		cfg   config.Config
+		at    time.Time
+	}{
+		{signals.Batch{}, cfg, at}, {b, loadPaperConfig(t), at}, {b, cfg, at.Add(time.Nanosecond)},
+	} {
+		if flags, err := tc.batch.ActiveAt(tc.cfg, tc.at); !errors.Is(err, signals.ErrBatch) || flags != nil {
+			t.Fatal("неподтверждённый пакет принят", flags, err)
+		}
+	}
+	raw := bytes.Replace(b.Payload(), []byte(`"Active":true`), []byte(`"Active":false`), 1)
+	if _, err := signals.DecodeBatch(raw); !errors.Is(err, signals.ErrBatch) {
+		t.Fatal("подменённый сигнал принят", err)
+	}
+}
