@@ -145,6 +145,7 @@ func TestTestnetRunCompletion(t *testing.T) {
 			if want == nil && saved != got {
 				t.Fatal("прочитан другой результат", got, saved)
 			}
+			migrationResult(t, permit.Permit(ctx), ErrTestnetPlanPermit)
 			replayed, err := permit.CompleteRun(ctx, proof, rules)
 			if err != nil || replayed != saved {
 				t.Fatal("повтор утратил результат", replayed, err)
