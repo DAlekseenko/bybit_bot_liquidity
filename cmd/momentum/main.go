@@ -43,6 +43,11 @@ func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperR
 	if len(args) >= 2 && args[0] == "testnet" && args[1] == "prepare" {
 		return runTestnetPrepare(parent, args[2:], stdout, rt)
 	}
+	if len(args) >= 2 && args[0] == "testnet" && args[1] == "run" {
+		ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runTestnetWeekly(ctx, args[2:], stdout, rt, rt.weeklySource)
+	}
 	if len(args) >= 2 && args[0] == "testnet" && args[1] == "preflight" {
 		return runTestnetPreflight(parent, args[2:], stdout, rt)
 	}

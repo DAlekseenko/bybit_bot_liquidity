@@ -31,6 +31,7 @@ testnet:
   max_data_age: 2m
   poll_interval: 30s
   rest_deadline: 10s
+  # Доля 0.005 соответствует 0.5% в запросе к Testnet.
   slippage_rate: "0.005"
   margin_buffer_rate: "0.01"
   equity_tolerance_usdt: "0.01"

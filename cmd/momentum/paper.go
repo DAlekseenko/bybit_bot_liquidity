@@ -26,6 +26,9 @@ type paperRuntime struct {
 	wait      func(context.Context, time.Duration) error
 	transport http.RoundTripper
 	before    func(context.Context, paper.RecoveredPaper) error
+
+	// Независимые сведения о счёте для недельного запуска Testnet.
+	weeklySource weeklySource
 }
 
 type publicPaperTransport struct{ base http.RoundTripper }
