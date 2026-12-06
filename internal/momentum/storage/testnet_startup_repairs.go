@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
+	"time"
 
 	"bybit_bot_liquidity/internal/momentum/execution"
+	"bybit_bot_liquidity/internal/momentum/model"
 )
 
 // ErrTestnetRepairsStale означает, что подтверждение уже не соответствует журналу.
@@ -17,9 +20,11 @@ var ErrTestnetRepairsUnknown = errors.New("testnet startup repair commit unconfi
 
 // TestnetRepairProof содержит проверенный журнал счёта и номера последних сверенных попыток.
 type TestnetRepairProof struct {
-	Facts        TestnetAccountFacts
-	Limits       TestnetFactsLimits
-	LastAttempts map[string]int64
+	Facts             TestnetAccountFacts
+	Limits            TestnetFactsLimits
+	LastAttempts      map[string]int64
+	Cash              []execution.LedgerEntry // Cash — подтверждённые независимым источником проводки; nil означает отсутствие данных.
+	CashFrom, CashEnd time.Time               // границы покрытия (CashFrom, CashEnd)
 }
 
 // ApplyTestnetStartupRepairs атомарно записывает подтверждённые действия; владелец остаётся заблокирован.
@@ -30,7 +35,7 @@ func ApplyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 // applyTestnetStartupRepairs принимает границу COMMIT для воспроизведения потери ответа PostgreSQL.
 func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwner, p TestnetRepairProof, repairs []execution.Repair, commit func(*sql.Tx) error) error {
 	s := p.Facts.Binding.Scope
-	if ctx == nil || db == nil || o == nil || s.Environment != "testnet" || p.Limits.MaxFills <= 0 || p.Limits.MaxIntents <= 0 || len(repairs) == 0 {
+	if ctx == nil || db == nil || o == nil || s.Environment != "testnet" || p.Limits.MaxFills <= 0 || p.Limits.MaxIntents <= 0 || (len(repairs) == 0 && p.Cash == nil) {
 		return ErrExecutionArgument
 	}
 	o.mu.Lock()
@@ -49,6 +54,14 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 	defer tx.Rollback()
 	if err := verifyTestnetRecoveryFacts(ctx, tx, o, p); err != nil {
 		return err
+	}
+	if p.Cash != nil {
+		if err := verifyCashProof(p); err != nil {
+			return err
+		}
+		if err := verifyPersistedStartupCash(ctx, tx, s, p, false); err != nil {
+			return err
+		}
 	}
 	current := p.Facts
 	intents := make(map[string]TestnetIntentFact, len(current.Intents))
@@ -106,8 +119,116 @@ func applyTestnetStartupRepairs(ctx context.Context, db *sql.DB, o *ExecutionOwn
 			return ErrExecutionArgument
 		}
 	}
+	for _, e := range p.Cash {
+		if err := recordStartupCashTx(ctx, tx, s, e); err != nil {
+			return err
+		}
+	}
+	if p.Cash != nil {
+		if err := verifyPersistedStartupCash(ctx, tx, s, p, true); err != nil {
+			return err
+		}
+	}
 	if err := commit(tx); err != nil {
 		return errors.Join(ErrTestnetRepairsUnknown, ctx.Err())
+	}
+	return nil
+}
+
+// verifyCashProof проверяет интервал покрытия и уникальность денежных событий.
+func verifyCashProof(p TestnetRepairProof) error {
+	if p.CashFrom.IsZero() || p.CashEnd.IsZero() || !p.CashEnd.After(p.CashFrom) {
+		return ErrTestnetRepairsStale
+	}
+	seen := map[string]execution.LedgerEntry{}
+	for _, e := range p.Cash {
+		key := string(e.Kind) + "\x00" + e.SourceID
+		if e.OccurredAt.IsZero() || !e.OccurredAt.After(p.CashFrom) || !e.OccurredAt.Before(p.CashEnd) {
+			return ErrTestnetRepairsStale
+		}
+		if old, ok := seen[key]; ok && (old.Symbol != e.Symbol || !old.OccurredAt.Equal(e.OccurredAt) || !equalStartupCashAmount(old.AmountUSDT, e.AmountUSDT)) {
+			return ErrExecutionConflict
+		}
+		seen[key] = e
+	}
+	return nil
+}
+
+// verifyPersistedStartupCash сравнивает сохранённый интервал с доказанным набором проводок.
+func verifyPersistedStartupCash(ctx context.Context, tx *sql.Tx, s ControlScope, p TestnetRepairProof, exact bool) error {
+	want := map[string]execution.LedgerEntry{}
+	for _, e := range p.Cash {
+		want[string(e.Kind)+"\x00"+e.SourceID] = e
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kind,source_id,symbol,amount_usdt::text,occurred_at FROM momentum.ledger_entries
+ WHERE environment=$1 AND account_id=$2 AND kind IN ('FUNDING','TRANSFER') AND occurred_at>$3 AND occurred_at<$4
+ ORDER BY kind,source_id`, s.Environment, s.AccountID, p.CashFrom.UTC(), p.CashEnd.UTC())
+	if err != nil {
+		return executionFailure(ctx, nil)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var kind, source, amount string
+		var symbol sql.NullString
+		var at time.Time
+		if err := rows.Scan(&kind, &source, &symbol, &amount, &at); err != nil {
+			return executionFailure(ctx, nil)
+		}
+		key := kind + "\x00" + source
+		e, ok := want[key]
+		if !ok {
+			return ErrTestnetRepairsStale
+		}
+		d, parseErr := model.ParseAmount(amount)
+		if parseErr != nil || seen[key] || symbol.String != e.Symbol || !at.Equal(e.OccurredAt) || !equalStartupCashAmount(d, e.AmountUSDT) {
+			return ErrExecutionConflict
+		}
+		seen[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return executionFailure(ctx, nil)
+	}
+	if exact && len(seen) != len(want) {
+		return ErrTestnetRepairsStale
+	}
+	return nil
+}
+
+// equalStartupCashAmount сравнивает точные денежные суммы.
+func equalStartupCashAmount(a, b model.Decimal) bool {
+	n, err := a.Cmp(b)
+	return err == nil && n == 0
+}
+
+// recordStartupCashTx атомарно импортирует проверенную проводку в область владельца.
+func recordStartupCashTx(ctx context.Context, tx *sql.Tx, s ControlScope, e execution.LedgerEntry) error {
+	amount, err := e.AmountUSDT.WireDecimal()
+	if err != nil || e.SourceID == "" || strings.TrimSpace(e.SourceID) != e.SourceID || e.OccurredAt.IsZero() ||
+		(e.Kind != execution.LedgerFunding && e.Kind != execution.LedgerTransfer) ||
+		(e.Kind == execution.LedgerFunding) != (e.Symbol != "") || strings.TrimSpace(e.Symbol) != e.Symbol {
+		return ErrExecutionArgument
+	}
+	var symbol any
+	if e.Symbol != "" {
+		symbol = e.Symbol
+	}
+	at := e.OccurredAt.UTC().Format(time.RFC3339Nano)
+	res, err := tx.ExecContext(ctx, `INSERT INTO momentum.ledger_entries(environment,account_id,kind,source_id,symbol,amount_usdt,occurred_at)
+ VALUES ($1,$2,$3,$4,$5,$6::numeric,$7::timestamptz) ON CONFLICT DO NOTHING`,
+		s.Environment, s.AccountID, string(e.Kind), e.SourceID, symbol, amount, at)
+	if err != nil {
+		return executionFailure(ctx, ErrExecutionArgument)
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	var same bool
+	err = tx.QueryRowContext(ctx, `SELECT symbol IS NOT DISTINCT FROM $5 AND amount_usdt=$6::numeric AND occurred_at=$7::timestamptz
+ FROM momentum.ledger_entries WHERE environment=$1 AND account_id=$2 AND kind=$3 AND source_id=$4`,
+		s.Environment, s.AccountID, string(e.Kind), e.SourceID, symbol, amount, at).Scan(&same)
+	if err != nil || !same {
+		return executionFailure(ctx, ErrExecutionConflict)
 	}
 	return nil
 }

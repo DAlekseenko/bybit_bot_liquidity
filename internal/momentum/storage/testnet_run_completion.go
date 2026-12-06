@@ -46,6 +46,14 @@ func (p *TestnetPlanPermit) completeRun(ctx context.Context, proof TestnetRepair
 	if err = verifyTestnetRecoveryFacts(ctx, tx, o, proof); err != nil {
 		return RunCompletion{}, err
 	}
+	if proof.Cash != nil {
+		if err = verifyCashProof(proof); err != nil {
+			return RunCompletion{}, err
+		}
+		if err = verifyPersistedStartupCash(ctx, tx, a.Scope, proof, true); err != nil {
+			return RunCompletion{}, err
+		}
+	}
 	if err = verifyCompletedTestnetPlan(proof.Facts, rules); err != nil {
 		return RunCompletion{}, err
 	}
