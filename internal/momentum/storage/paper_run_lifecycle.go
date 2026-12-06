@@ -25,6 +25,7 @@ var (
 
 // PaperRunLifecycle содержит сохранённые фазы одного запуска и исходный хеш конфигурации.
 type PaperRunLifecycle struct {
+	reset             *PaperResetRecovery
 	Scope             ControlScope
 	RunID, ConfigHash string
 	Input             paperwire.InputRecord
@@ -133,7 +134,19 @@ func (f *PaperRunLifecycle) readPhases(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		if row.Plan.Hash() != f.Input.Header().PlanHash || f.Input.Values().Plan.Metadata().Revision != n {
+		if n == 2 && isResetRebalance(f.Input) {
+			recovery, err := readResetPhases(ctx, tx, f.Scope, f.RunID, true)
+			if err != nil {
+				if errors.Is(err, ErrPaperFactsCorrupt) || errors.Is(err, ErrPaperExecutionRowsCorrupt) {
+					return errors.Join(ErrPaperRunLifecycleCorrupt, err)
+				}
+				return err
+			}
+			if recovery.OpenPlan.Hash() != row.Plan.Hash() || recovery.Input.Hash() != f.Input.Hash() {
+				return ErrPaperRunLifecycleCorrupt
+			}
+			f.reset = &recovery
+		} else if row.Plan.Hash() != f.Input.Header().PlanHash || f.Input.Values().Plan.Metadata().Revision != n {
 			return ErrPaperRunLifecycleCorrupt
 		}
 		f.Plan, f.PlanFound = row.Plan, true
@@ -171,8 +184,14 @@ func (f *PaperRunLifecycle) readCompletion(ctx context.Context, tx *sql.Tx, late
 		return ErrPaperRunLifecycleCorrupt
 	}
 	if f.InputFound {
-		if _, ok := decodePaperCompletion(f.Input, string(c.Outcome), c.Reason, revision.String, c.PlanHash); !ok {
+		record, ok := decodePaperCompletion(f.Input, string(c.Outcome), c.Reason, revision.String, c.PlanHash)
+		if !ok {
 			return ErrPaperRunLifecycleCorrupt
+		}
+		if f.reset != nil {
+			if !validResetReceipt(*f.reset, *f.reset.historicalRows, record) {
+				return ErrPaperRunLifecycleCorrupt
+			}
 		}
 	} else if c.Outcome != RunSkipped || f.PlanFound {
 		return ErrPaperRunLifecycleCorrupt

@@ -22,6 +22,8 @@ type ExecutionRecord struct {
 
 // TransactionRecord — строка transaction log в точных decimal; все суммы в USDT.
 type TransactionRecord struct {
+	// TradeAmountsPresent подтверждает исходные cashFlow, fee и change. Пустой funding допустим при TRADE.
+	TradeAmountsPresent                    bool
 	ID, Type, Symbol, OrderLinkID, TradeID string
 	CashFlow, Funding, Fee, Change         model.Decimal
 	At                                     time.Time
@@ -85,7 +87,7 @@ func (c *Client) MomentumTransactions(ctx context.Context, window HistoryWindow)
 		if err != nil || vErr != nil || it.ID == "" || it.Type == "" || it.Currency != "USDT" {
 			return HistoryPage[TransactionRecord]{}, fmt.Errorf("%w: transaction", ErrHistoryData)
 		}
-		page.Items = append(page.Items, TransactionRecord{ID: it.ID, Type: it.Type, Symbol: it.Symbol, OrderLinkID: it.OrderLinkID,
+		page.Items = append(page.Items, TransactionRecord{TradeAmountsPresent: it.Type == "TRADE" && it.CashFlow != "" && it.Fee != "" && it.Change != "", ID: it.ID, Type: it.Type, Symbol: it.Symbol, OrderLinkID: it.OrderLinkID,
 			TradeID: it.TradeID, CashFlow: values[0], Funding: values[1], Fee: values[2], Change: values[3], At: at})
 	}
 	return page, nil

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Статистика портфеля · Momentum</title><link rel="stylesheet" href="/site.css"><script defer src="/site.js"></script></head>
+<body data-run="{{.Run}}" data-start="{{.Start}}" data-end="{{.End}}">
+<header><div class="wrap mast"><strong>Momentum</strong><span>Отчёт бэктеста</span></div></header>
+<main class="wrap">
+<h1>Статистика портфеля</h1>
+<p id="source" class="secondary" aria-live="polite"></p>
+<form id="period"><label>Начало, UTC<input id="from" type="datetime-local" step="0.001" required></label>
+<label>Конец, UTC<input id="to" type="datetime-local" step="0.001" required></label><button>Показать</button></form>
+<p id="status" role="status" aria-live="polite"></p>
+<section id="results" hidden>
+<div class="metrics"><div><h2>Equity на конец</h2><strong id="closing"></strong></div><div><h2>Доходность</h2><strong id="returns"></strong></div>
+<div><h2>Макс. часовая просадка</h2><strong id="drawdown"></strong></div><div><h2>P&amp;L</h2><strong id="pnl"></strong></div></div>
+<section class="chart"><h2>Динамика equity <small>USDT</small></h2><p id="opening-base" class="secondary"></p><canvas id="plot" aria-label="График equity в USDT за выбранный период"></canvas>
+<div class="axis"><span id="first"></span><span id="last"></span></div><p id="quality" class="secondary"></p>
+<details><summary>Часовые значения</summary><ul id="points"></ul></details></section>
+<dl class="cash"><div><dt>Комиссии</dt><dd id="fees"></dd></div><div><dt>Наблюдаемый funding</dt><dd id="observed"></dd></div><div><dt>Funding за период</dt><dd id="funding"></dd></div></dl>
+<h2>Модельные исполнения</h2><p id="trades-state" class="secondary"></p><div class="scroll"><table><thead><tr>
+<th>Время, UTC</th><th>Инструмент</th><th>Сторона</th><th>Количество</th><th>Цена, USDT</th><th>Комиссия, USDT</th></tr></thead><tbody id="trades"></tbody></table></div>
+</section>
+<details><summary>Идентификатор прогона</summary><code>{{.Run}}</code></details>
+</main></body></html>

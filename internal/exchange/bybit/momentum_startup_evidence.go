@@ -134,7 +134,7 @@ func readEvidencePages[T any](ctx context.Context, req StartupEvidenceRequest, s
 		if err != nil {
 			return err
 		}
-		if page.Items == nil || page.ServerTime.Before(window.End) || seen[page.NextCursor] {
+		if page.Items == nil || page.ServerTime.Before(window.End) || page.ServerTime.After(time.Now()) || seen[page.NextCursor] {
 			return ErrHistoryData
 		}
 		if len(page.Items) > req.MaxRecords-snapshot.RawRecords {
@@ -170,7 +170,7 @@ func sameExecution(a, b ExecutionRecord) bool {
 
 // sameTransaction сравнивает денежные поля повторной транзакции в точной арифметике.
 func sameTransaction(a, b TransactionRecord) bool {
-	return a.Type == b.Type && a.Symbol == b.Symbol && a.OrderLinkID == b.OrderLinkID && a.TradeID == b.TradeID &&
+	return a.TradeAmountsPresent == b.TradeAmountsPresent && a.Type == b.Type && a.Symbol == b.Symbol && a.OrderLinkID == b.OrderLinkID && a.TradeID == b.TradeID &&
 		a.At.Equal(b.At) && equalBrokerAmount(a.CashFlow, b.CashFlow) && equalBrokerAmount(a.Funding, b.Funding) &&
 		equalBrokerAmount(a.Fee, b.Fee) && equalBrokerAmount(a.Change, b.Change)
 }

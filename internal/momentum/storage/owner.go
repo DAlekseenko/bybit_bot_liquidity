@@ -34,15 +34,16 @@ var (
 
 // ExecutionOwner — удерживаемое владение областью исполнения.
 type ExecutionOwner struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	conn      *sql.Conn
-	id        OwnerIdentity
-	key       int64
-	reconcile bool
-	lost      bool
-	lastSeen  time.Time
-	done      chan struct{}
+	testnetStartup *TestnetRecoverySession
+	mu             sync.Mutex
+	db             *sql.DB
+	conn           *sql.Conn
+	id             OwnerIdentity
+	key            int64
+	reconcile      bool
+	lost           bool
+	lastSeen       time.Time
+	done           chan struct{}
 }
 
 // AcquireExecutionOwner захватывает область или возвращает ErrOwnerBusy. Если
@@ -94,6 +95,9 @@ func (o *ExecutionOwner) MarkReconciled(reconciliationID string) error {
 	defer o.mu.Unlock()
 	if o.lost {
 		return errors.Join(ErrOwner, ErrOwnerLost)
+	}
+	if o.testnetStartup != nil {
+		return ErrOwnerReconciliationRequired
 	}
 	o.reconcile = false
 	return nil

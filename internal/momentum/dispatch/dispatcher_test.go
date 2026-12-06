@@ -11,13 +11,33 @@ import (
 	"bybit_bot_liquidity/internal/exchange/bybit"
 	"bybit_bot_liquidity/internal/momentum/execution"
 	"bybit_bot_liquidity/internal/momentum/model"
+	"bybit_bot_liquidity/internal/momentum/storage"
 )
 
 // fakeStore записывает вызовы и может отказывать на заданном шаге.
 type fakeStore struct {
+	attempts   []storage.TestnetSendAttempt
 	calls      []string
 	failRecord bool
 	failState  execution.OrderState
+}
+
+// BeginAttempt моделирует успешный CAS или ошибку до разрешения на транспорт.
+func (s *fakeStore) BeginAttempt(ctx context.Context, link string, previous int64) (storage.TestnetSendAttempt, error) {
+	if int64(len(s.attempts)) != previous {
+		return storage.TestnetSendAttempt{}, storage.ErrExecutionConflict
+	}
+	if err := s.MarkState(ctx, link, execution.StateSent); err != nil {
+		return storage.TestnetSendAttempt{}, err
+	}
+	a := storage.TestnetSendAttempt{Number: previous + 1, StartedAt: time.Unix(1700000000+previous, 0).UTC()}
+	s.attempts = append(s.attempts, a)
+	return a, nil
+}
+
+// ReadAttempts возвращает копию подтверждённой истории.
+func (s *fakeStore) ReadAttempts(context.Context, execution.OrderIntent) ([]storage.TestnetSendAttempt, error) {
+	return append([]storage.TestnetSendAttempt(nil), s.attempts...), nil
 }
 
 // RecordIntent фиксирует вызов или отказывает.
@@ -59,11 +79,15 @@ func (s *fakeStore) MarkUnknown(_ context.Context, _ string) error {
 // fakeOwner возвращает заданную ошибку права отправки.
 type fakeOwner struct{ err error }
 
-// Permit возвращает заданную ошибку.
-func (o fakeOwner) Permit(context.Context) error { return o.err }
+// PermitIntent возвращает заданную ошибку проверки намерения.
+func (o fakeOwner) PermitIntent(context.Context, execution.OrderIntent) error { return o.err }
 
 // fakeExchange отвечает по очереди заданными ошибками create и наличием заявки при lookup.
 type fakeExchange struct {
+	lookupErr  error
+	onLookup   func()
+	record     *bybit.OrderRecord
+	times      []time.Time
 	createErrs []error
 	found      []bool
 	sends      int
@@ -86,8 +110,15 @@ func (e *fakeExchange) CreateMomentumOrder(_ context.Context, body json.RawMessa
 }
 
 // LookupMomentumOrder возвращает следующее значение found.
-func (e *fakeExchange) LookupMomentumOrder(_ context.Context, _, _ string, sentAt time.Time) (bybit.OrderRecord, bool, error) {
+func (e *fakeExchange) LookupMomentumOrder(_ context.Context, symbol, link string, sentAt time.Time) (bybit.OrderRecord, bool, error) {
 	e.lookups++
+	e.times = append(e.times, sentAt)
+	if e.onLookup != nil {
+		e.onLookup()
+	}
+	if e.lookupErr != nil {
+		return bybit.OrderRecord{}, false, e.lookupErr
+	}
 	if sentAt.IsZero() {
 		return bybit.OrderRecord{}, false, errors.New("send time required")
 	}
@@ -95,7 +126,11 @@ func (e *fakeExchange) LookupMomentumOrder(_ context.Context, _, _ string, sentA
 	if len(e.found) > 0 {
 		e.found = e.found[1:]
 	}
-	return bybit.OrderRecord{OrderID: "o1", Status: "New"}, found, nil
+	if e.record != nil {
+		return *e.record, found, nil
+	}
+	qty, _ := model.ParseQty("0.004")
+	return bybit.OrderRecord{OrderID: "o1", OrderLinkID: link, Symbol: symbol, Side: "Buy", Qty: qty, Status: "New"}, found, nil
 }
 
 // testIntent строит валидное намерение покупки на Testnet.
@@ -150,7 +185,7 @@ func TestSendOutcomes(t *testing.T) {
 		{"reject", bybit.ErrOrderRejected, nil, execution.StateRejected, "record,SENT,REJECTED"},
 		{"unknown-absent", bybit.ErrPostOutcomeUnknown, []bool{false}, execution.StateUnknown, "record,SENT,UNKNOWN"},
 		{"unknown-found", bybit.ErrPostOutcomeUnknown, []bool{true}, execution.StateAcknowledged, "record,SENT,UNKNOWN,ACKNOWLEDGED"},
-		{"duplicate", bybit.ErrOrderLinkDuplicate, []bool{true}, execution.StateAcknowledged, "record,SENT,ACKNOWLEDGED"},
+		{"duplicate", bybit.ErrOrderLinkDuplicate, []bool{true}, execution.StateAcknowledged, "record,SENT,UNKNOWN,ACKNOWLEDGED"},
 	} {
 		store, ex := &fakeStore{}, &fakeExchange{createErrs: []error{tc.err}, found: tc.found}
 		out, _ := Dispatcher{Store: store, Owner: fakeOwner{}, Exchange: ex}.Send(ctx, testIntent(t))
@@ -164,7 +199,11 @@ func TestSendOutcomes(t *testing.T) {
 func TestRetryAndResidual(t *testing.T) {
 	ctx := context.Background()
 	ex := &fakeExchange{found: []bool{true}}
-	d := Dispatcher{Store: &fakeStore{}, Owner: fakeOwner{}, Exchange: ex}
+	store := &fakeStore{}
+	if _, err := store.BeginAttempt(ctx, testIntent(t).OrderLinkID, 0); err != nil {
+		t.Fatal(err)
+	}
+	d := Dispatcher{Store: store, Owner: fakeOwner{}, Exchange: ex}
 	if out, err := d.Retry(ctx, testIntent(t), time.Unix(1700000000, 0)); err != nil || out.State != execution.StateAcknowledged || ex.sends != 0 {
 		t.Fatalf("found order must not be resent: %+v %v", out, err)
 	}
@@ -183,5 +222,50 @@ func TestRetryAndResidual(t *testing.T) {
 	cancelled, _, _ := unknown.Apply(execution.Evidence{Kind: execution.EvidenceStatus, OrderID: "o1", Status: "Cancelled", CumExecQty: model.Zero()})
 	if err := ResidualAllowed([]execution.Lifecycle{cancelled}); err != nil {
 		t.Fatalf("settled cancel must allow residual: %v", err)
+	}
+}
+
+// TestRetryEvidence проверяет устаревший ввод, неизвестность, все окна и гонку CAS.
+func TestRetryEvidence(t *testing.T) {
+	ctx, intent := context.Background(), testIntent(t)
+	start := time.Unix(1700000000, 0).UTC()
+	rows := []storage.TestnetSendAttempt{{Number: 1, StartedAt: start}, {Number: 2, StartedAt: start.Add(time.Second)}}
+	for _, tc := range []struct {
+		name    string
+		rows    []storage.TestnetSendAttempt
+		hint    time.Time
+		ex      *fakeExchange
+		want    error
+		lookups int
+	}{
+		{"legacy", nil, time.Time{}, &fakeExchange{}, ErrAttemptEvidence, 0},
+		{"stale-hint", rows, start, &fakeExchange{}, ErrAttemptEvidence, 0},
+		{"missing-number", rows[1:], time.Time{}, &fakeExchange{}, ErrAttemptEvidence, 0},
+		{"incomplete", rows, time.Time{}, &fakeExchange{lookupErr: bybit.ErrOrderAbsenceUnconfirmed}, bybit.ErrOrderAbsenceUnconfirmed, 2},
+		{"foreign-found", rows[:1], time.Time{}, &fakeExchange{found: []bool{true}, record: &bybit.OrderRecord{OrderID: "foreign"}}, ErrAttemptEvidence, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Dispatcher{Store: &fakeStore{attempts: tc.rows}, Exchange: tc.ex, Owner: fakeOwner{}}
+			out, err := d.Retry(ctx, intent, tc.hint)
+			if !errors.Is(err, tc.want) || out.State != execution.StateUnknown || tc.ex.sends != 0 || tc.ex.lookups != tc.lookups {
+				t.Fatalf("out=%v err=%v sends=%d lookups=%d", out, err, tc.ex.sends, tc.ex.lookups)
+			}
+		})
+	}
+	store, ex := &fakeStore{attempts: rows[:1:1]}, &fakeExchange{}
+	ex.onLookup = func() { _, _ = store.BeginAttempt(ctx, intent.OrderLinkID, 1) }
+	d := Dispatcher{Store: store, Owner: fakeOwner{}, Exchange: ex}
+	if _, err := d.Retry(ctx, intent, time.Time{}); !errors.Is(err, storage.ErrExecutionConflict) || ex.sends != 0 {
+		t.Fatalf("CAS: %v sends=%d", err, ex.sends)
+	}
+	store, ex = &fakeStore{attempts: rows}, &fakeExchange{found: []bool{true, false}}
+	d.Store, d.Exchange = store, ex
+	out, err := d.Retry(ctx, intent, time.Time{})
+	if err != nil || out.State != execution.StateAcknowledged || ex.sends != 0 || len(ex.times) != 2 || !ex.times[0].Equal(start) || !ex.times[1].Equal(rows[1].StartedAt) {
+		t.Fatalf("old window: %v %v %v", out, err, ex.times)
+	}
+	d.Store = DBStore{Environment: "testnet", AccountID: "other"}
+	if _, err := d.Retry(ctx, intent, time.Time{}); !errors.Is(err, storage.ErrExecutionArgument) || ex.sends != 0 {
+		t.Fatalf("scope: %v", err)
 	}
 }
