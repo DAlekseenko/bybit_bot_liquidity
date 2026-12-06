@@ -74,6 +74,14 @@ func (s *TestnetRecoverySession) Complete(ctx context.Context, p TestnetRepairPr
 	if err := verifyTestnetRecoveryFacts(ctx, tx, o, p); err != nil {
 		return err
 	}
+	if p.Cash != nil {
+		if err := verifyCashProof(p); err != nil {
+			return err
+		}
+		if err := verifyPersistedStartupCash(ctx, tx, s.scope, p, true); err != nil {
+			return err
+		}
+	}
 	for _, it := range p.Facts.Intents {
 		switch it.State {
 		case "FILLED", "CANCELLED", "REJECTED", "PENDING":

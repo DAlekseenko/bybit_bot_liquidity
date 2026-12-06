@@ -44,7 +44,7 @@ func testnetCompletionPlan(t *testing.T, db *sql.DB, cfg config.Config, run stri
 
 // TestTestnetRunCompletion проверяет атомарность, отказ при устаревших фактах и следующие слоты scheduler.
 func TestTestnetRunCompletion(t *testing.T) {
-	for _, mode := range []string{"success", "missing", "partial", "changed", "halted", "expired", "lost", "conflict", "commit-unknown", "rollback", "flat"} {
+	for _, mode := range []string{"success", "missing", "partial", "changed", "cash-changed", "halted", "expired", "lost", "conflict", "commit-unknown", "rollback", "flat"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			db := ownerDatabase(t)
@@ -82,6 +82,10 @@ func TestTestnetRunCompletion(t *testing.T) {
 			f, err := ReadTestnetAccountFacts(ctx, db, s, meta.RunID, limits)
 			migrationResult(t, err, nil)
 			proof := TestnetRepairProof{Facts: f, Limits: limits, LastAttempts: map[string]int64{}}
+			if mode == "cash-changed" {
+				proof.Cash = []execution.LedgerEntry{}
+				proof.CashFrom, proof.CashEnd = at, at.Add(7*24*time.Hour)
+			}
 			for _, it := range f.Intents {
 				proof.LastAttempts[it.OrderLinkID] = 1
 			}
@@ -94,11 +98,18 @@ func TestTestnetRunCompletion(t *testing.T) {
 			a := TestnetPlanApproval{Scope: s, RunID: meta.RunID, PlanHash: plan.Hash(), ConfigHash: meta.ConfigHash, ControlRevision: 1, Until: time.Now().Add(time.Minute)}
 			permit, err := NewTestnetPlanPermit(ctx, db, o, a)
 			migrationResult(t, err, nil)
+			if mode == "cash-changed" {
+				_, err = RecordCashLedgerEntry(ctx, db, CashLedgerEntry{Environment: s.Environment, AccountID: s.AccountID, Kind: "TRANSFER",
+					SourceID: "unproven-transfer", AmountUSDT: testQty(t, "1"), OccurredAt: at.Add(24 * time.Hour)})
+				migrationResult(t, err, nil)
+			}
 			var want error
 			commit := (*sql.Tx).Commit
 			switch mode {
 			case "partial", "missing":
 				want = ErrRunCompletionConflict
+			case "cash-changed":
+				want = ErrTestnetRepairsStale
 			case "changed":
 				proof.Facts.Intents = nil
 				want = ErrTestnetRepairsStale
