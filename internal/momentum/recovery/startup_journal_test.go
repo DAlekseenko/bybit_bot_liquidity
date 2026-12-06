@@ -190,6 +190,15 @@ func TestTradeReceiptSignedFee(t *testing.T) {
 // TestStartupJournalCash проверяет подтверждение funding и переводов независимым полным набором движений.
 func TestStartupJournalCash(t *testing.T) {
 	f, e, b := journalFixture(t)
+	if _, finding := BuildStartupJournal(f, e, b); finding != nil {
+		t.Fatalf("legacy builder отклонил trade-only fixture: %+v", finding)
+	}
+	if got, finding := BuildStartupJournalWithCash(f, e, b, nil); finding == nil || !reflect.DeepEqual(got, StartupJournal{}) {
+		t.Fatalf("typed builder принял nil cash для trade-only fixture: %+v", finding)
+	}
+	if _, finding := BuildStartupJournalWithCash(f, e, b, []execution.LedgerEntry{}); finding != nil {
+		t.Fatalf("typed builder отклонил подтверждённый пустой cash window: %+v", finding)
+	}
 	tradeEvidence := e
 	tradeEvidence.Transactions = append([]bybit.TransactionRecord(nil), e.Transactions...)
 	tradeEvidence.Transactions[0].Funding = amount(t, "0.01")
@@ -228,7 +237,7 @@ func TestStartupJournalCash(t *testing.T) {
 		name string
 		cash []execution.LedgerEntry
 	}{
-		{name: "missing"},
+		{name: "missing", cash: []execution.LedgerEntry{}},
 		{name: "duplicate", cash: append(append([]execution.LedgerEntry{}, imp.Entries...), imp.Entries...)},
 		{name: "amount", cash: []execution.LedgerEntry{{Kind: execution.LedgerFunding, SourceID: "fund-1", Symbol: "BTCUSDT", AmountUSDT: amount(t, "-0.2"), OccurredAt: tx.At}}},
 		{name: "kind", cash: []execution.LedgerEntry{{Kind: execution.LedgerTransfer, SourceID: "fund-1", Symbol: "BTCUSDT", AmountUSDT: tx.Funding, OccurredAt: tx.At}}},

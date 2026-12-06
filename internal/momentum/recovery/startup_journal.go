@@ -27,8 +27,11 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 }
 
 // BuildStartupJournalWithCash сверяет funding и переводы с полным независимым набором проводок за интервал (Start, End).
-// Начальная точка исключена, поскольку контрольная точка уже включает движения на Start; nil cash не подтверждает полноту.
+// Начальная точка исключена, поскольку контрольная точка уже включает движения на Start; nil cash отклоняется.
 func BuildStartupJournalWithCash(f storage.TestnetAccountFacts, e bybit.StartupEvidence, baseline map[string]model.Decimal, cash []execution.LedgerEntry) (StartupJournal, *execution.Finding) {
+	if cash == nil {
+		return refused("cash_evidence_unavailable", "window")
+	}
 	return buildStartupJournal(f, e, baseline, cash)
 }
 
