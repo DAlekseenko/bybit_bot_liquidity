@@ -23,6 +23,17 @@ type StartupJournal struct {
 
 // BuildStartupJournal сопоставляет проверенные локальные и биржевые факты с абсолютными позициями на начало окна.
 func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence, baseline map[string]model.Decimal) (StartupJournal, *execution.Finding) {
+	return buildStartupJournal(f, e, baseline, nil)
+}
+
+// BuildStartupJournalWithCash сверяет funding и переводы с полным независимым набором проводок за интервал (Start, End).
+// Начальная точка исключена, поскольку контрольная точка уже включает движения на Start; nil cash не подтверждает полноту.
+func BuildStartupJournalWithCash(f storage.TestnetAccountFacts, e bybit.StartupEvidence, baseline map[string]model.Decimal, cash []execution.LedgerEntry) (StartupJournal, *execution.Finding) {
+	return buildStartupJournal(f, e, baseline, cash)
+}
+
+// buildStartupJournal строит журнал и при наличии cash сверяет непозиционные движения.
+func buildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence, baseline map[string]model.Decimal, cash []execution.LedgerEntry) (StartupJournal, *execution.Finding) {
 	if baseline == nil || e.Windows < 1 || e.HistoryPages < 1 || len(e.Symbols) == 0 || e.Start.IsZero() || !e.End.After(e.Start) || f.Binding.Plan.Plan.Hash() == "" || e.Inventory.Orders == nil || e.Inventory.Positions == nil {
 		return refused(execution.FindingInvalidInput, "journal")
 	}
@@ -118,16 +129,31 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 	}
 	txIDs := map[string]bool{}
 	settled := map[string]bool{}
+	brokerCash := []execution.BrokerTransaction{}
 	for _, tx := range e.Transactions {
+		if tx.ID == "" || txIDs[tx.ID] {
+			return refused("transaction_unverified", tx.ID)
+		}
+		txIDs[tx.ID] = true
+		if tx.Type != "TRADE" {
+			if cash == nil || !tx.At.After(e.Start) || !tx.At.Before(e.End) {
+				return refused("cash_movement_unverified", tx.ID)
+			}
+			brokerCash = append(brokerCash, execution.BrokerTransaction{ID: tx.ID, Type: tx.Type, Symbol: tx.Symbol,
+				CashFlow: tx.CashFlow, Funding: tx.Funding, Fee: tx.Fee, Change: tx.Change, At: tx.At})
+			continue
+		}
 		x, ok := trades[tx.TradeID]
-		if txIDs[tx.ID] || tx.ID == "" || tx.Type != "TRADE" || !ok || !consistentTradeAmounts(tx, x.Fill) || tx.Symbol != x.Symbol || tx.OrderLinkID != x.OrderLinkID {
+		if (cash != nil && !equal(tx.Funding, model.Zero())) || !ok || !consistentTradeAmounts(tx, x.Fill) || tx.Symbol != x.Symbol || tx.OrderLinkID != x.OrderLinkID {
 			return refused("transaction_unverified", tx.ID)
 		}
 		if settled[tx.TradeID] {
 			return refused("transaction_unverified", tx.ID)
 		}
-		txIDs[tx.ID] = true
 		settled[tx.TradeID] = true
+	}
+	if cash != nil && !matchCashMovements(brokerCash, cash) {
+		return refused("cash_movement_unverified", "window")
 	}
 	for _, x := range e.Executions {
 		if !settled[x.ExecutionID] {
@@ -156,6 +182,29 @@ func BuildStartupJournal(f storage.TestnetAccountFacts, e bybit.StartupEvidence,
 		j.ActiveOrders[o.OrderLinkID] = o
 	}
 	return j, nil
+}
+
+// matchCashMovements требует взаимно однозначное равенство импортированных движений по ID, виду, символу, времени и сумме.
+func matchCashMovements(rows []execution.BrokerTransaction, cash []execution.LedgerEntry) bool {
+	imported, err := execution.ImportTransactions(rows)
+	if err != nil || len(imported.Unexpected) != 0 || len(imported.Covered) != 0 || len(imported.Entries) != len(cash) {
+		return false
+	}
+	byID := make(map[string]execution.LedgerEntry, len(cash))
+	for _, entry := range cash {
+		if entry.SourceID == "" || entry.OccurredAt.IsZero() || byID[entry.SourceID].SourceID != "" {
+			return false
+		}
+		byID[entry.SourceID] = entry
+	}
+	for _, expected := range imported.Entries {
+		actual, ok := byID[expected.SourceID]
+		if !ok || actual.Kind != expected.Kind || actual.Symbol != expected.Symbol || !actual.OccurredAt.Equal(expected.OccurredAt) || !equal(actual.AmountUSDT, expected.AmountUSDT) {
+			return false
+		}
+		delete(byID, expected.SourceID)
+	}
+	return len(byID) == 0
 }
 
 // matchOrderID требует единственного биржевого ID для всех наблюдений одной заявки.

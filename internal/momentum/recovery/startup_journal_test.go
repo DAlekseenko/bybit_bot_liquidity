@@ -186,3 +186,62 @@ func TestTradeReceiptSignedFee(t *testing.T) {
 		}
 	}
 }
+
+// TestStartupJournalCash проверяет подтверждение funding и переводов независимым полным набором движений.
+func TestStartupJournalCash(t *testing.T) {
+	f, e, b := journalFixture(t)
+	tradeEvidence := e
+	tradeEvidence.Transactions = append([]bybit.TransactionRecord(nil), e.Transactions...)
+	tradeEvidence.Transactions[0].Funding = amount(t, "0.01")
+	tradeEvidence.Transactions[0].Change = model.Zero()
+	if _, finding := BuildStartupJournal(f, tradeEvidence, b); finding != nil {
+		t.Fatalf("legacy поведение изменилось: %+v", finding)
+	}
+	if _, finding := BuildStartupJournalWithCash(f, tradeEvidence, b, []execution.LedgerEntry{}); finding == nil || finding.Kind != "transaction_unverified" {
+		t.Fatalf("TRADE funding без отдельной проводки принят: %+v", finding)
+	}
+	tx := bybit.TransactionRecord{ID: "fund-1", Type: "SETTLEMENT", Symbol: "BTCUSDT", At: e.Start.Add(time.Minute),
+		Funding: amount(t, "-0.25"), Change: amount(t, "-0.25")}
+	e.Transactions = append(e.Transactions, tx)
+	rows := []execution.BrokerTransaction{{ID: tx.ID, Type: tx.Type, Symbol: tx.Symbol, At: tx.At, Funding: tx.Funding, Change: tx.Change}}
+	imp, err := execution.ImportTransactions(rows)
+	if err != nil || len(imp.Entries) != 1 {
+		t.Fatalf("импорт движения: %+v, %v", imp, err)
+	}
+	if _, finding := BuildStartupJournal(f, e, b); finding == nil || finding.Kind != "cash_movement_unverified" {
+		t.Fatalf("legacy builder принял funding: %+v", finding)
+	}
+	if _, finding := BuildStartupJournalWithCash(f, e, b, imp.Entries); finding != nil {
+		t.Fatalf("подтверждённое движение отклонено: %+v", finding)
+	}
+	transfer := bybit.TransactionRecord{ID: "transfer-1", Type: "TRANSFER_OUT", At: e.Start.Add(2 * time.Minute), Change: amount(t, "-3")}
+	e.Transactions = append(e.Transactions, transfer)
+	rows = append(rows, execution.BrokerTransaction{ID: transfer.ID, Type: transfer.Type, At: transfer.At, Change: transfer.Change})
+	imp, err = execution.ImportTransactions(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, finding := BuildStartupJournalWithCash(f, e, b, imp.Entries); finding != nil {
+		t.Fatalf("подтверждённый перевод отклонён: %+v", finding)
+	}
+	tests := []struct {
+		name string
+		cash []execution.LedgerEntry
+	}{
+		{name: "missing"},
+		{name: "duplicate", cash: append(append([]execution.LedgerEntry{}, imp.Entries...), imp.Entries...)},
+		{name: "amount", cash: []execution.LedgerEntry{{Kind: execution.LedgerFunding, SourceID: "fund-1", Symbol: "BTCUSDT", AmountUSDT: amount(t, "-0.2"), OccurredAt: tx.At}}},
+		{name: "kind", cash: []execution.LedgerEntry{{Kind: execution.LedgerTransfer, SourceID: "fund-1", Symbol: "BTCUSDT", AmountUSDT: tx.Funding, OccurredAt: tx.At}}},
+		{name: "timestamp", cash: []execution.LedgerEntry{{Kind: execution.LedgerFunding, SourceID: "fund-1", Symbol: "BTCUSDT", AmountUSDT: tx.Funding, OccurredAt: tx.At.Add(time.Second)}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, finding := BuildStartupJournalWithCash(f, e, b, tc.cash); finding == nil || finding.Kind != "cash_movement_unverified" {
+				t.Fatalf("движение принято: %+v", finding)
+			}
+		})
+	}
+	if _, finding := BuildStartupJournalWithCash(f, e, b, nil); finding == nil {
+		t.Fatal("nil набор движений принят как полный")
+	}
+}
