@@ -3,6 +3,7 @@ package pgtest
 import (
 	"context"
 	"database/sql"
+	"errors"
 )
 
 // HoldConfig задерживает контрольный writer только в тестовой транзакции.
@@ -24,12 +25,21 @@ func (j *Journal) Wait(ctx context.Context, query func(context.Context, string, 
 
 // KillOwner завершает только подтверждённого владельца advisory lock этой тестовой БД.
 func (j *Journal) KillOwner(key int64) {
+	err := TerminateOwnerBackend(j.Context(), j.db, key)
+	j.Require(err == nil, "потеря backend не подтверждена", err)
+}
+
+// TerminateOwnerBackend подтверждает завершение backend с данным advisory lock в одноразовой БД.
+func TerminateOwnerBackend(ctx context.Context, db *sql.DB, key int64) error {
 	var killed bool
-	err := j.db.QueryRowContext(j.Context(), `SELECT pg_terminate_backend(pid,5000) FROM pg_locks
- WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory'
+	err := db.QueryRowContext(ctx, `SELECT pg_terminate_backend(pid,5000) FROM pg_locks
+ WHERE starts_with(current_database(),'momentum_test_') AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory'
  AND mode='ExclusiveLock' AND granted AND objsubid=1 AND classid=(($1::bigint >> 32) & 4294967295)::oid
  AND objid=($1::bigint & 4294967295)::oid`, key).Scan(&killed)
-	j.Require(err == nil && killed, "потеря backend не подтверждена", err)
+	if err == nil && !killed {
+		return errors.New("PostgreSQL не подтвердил завершение backend владельца")
+	}
+	return err
 }
 
 // ReplaceOwner подставляет в журнале чужую активную сессию при сохранённом advisory lock.
