@@ -13,6 +13,7 @@ import (
 
 // PaperResetRecovery описывает подтверждённые позиции и остатки незавершённого reset.
 type PaperResetRecovery struct {
+	historicalRows                *PaperExecutionRows
 	Input                         paperwire.InputRecord
 	ClosePlan, OpenPlan           model.TradePlan
 	Phase                         string
@@ -43,6 +44,11 @@ func ReadPaperResetRecovery(ctx context.Context, db *sql.DB, scope ControlScope,
 
 // readPaperResetRecovery читает те же факты внутри транзакции будущего writer.
 func readPaperResetRecovery(ctx context.Context, tx *sql.Tx, scope ControlScope, run string) (PaperResetRecovery, error) {
+	return readResetPhases(ctx, tx, scope, run, false)
+}
+
+// readResetPhases проверяет факты обеих ревизий также для исторического receipt.
+func readResetPhases(ctx context.Context, tx *sql.Tx, scope ControlScope, run string, history bool) (PaperResetRecovery, error) {
 	var sequence string
 	var count int
 	var completed, oversize bool
@@ -58,7 +64,7 @@ func readPaperResetRecovery(ctx context.Context, tx *sql.Tx, scope ControlScope,
 		return PaperResetRecovery{}, errors.Join(ErrPaperFactsUnavailable, ctx.Err())
 	}
 	n, err := strconv.ParseUint(sequence, 10, 64)
-	if err != nil || n == 0 || completed || oversize || count > 2 {
+	if err != nil || n == 0 || (completed && !history) || oversize || count > 2 {
 		return PaperResetRecovery{}, ErrPaperFactsCorrupt
 	}
 	stored, found, err := readPaperInput(ctx, tx, paperwire.Scope(scope), n)
@@ -76,6 +82,9 @@ func readPaperResetRecovery(ctx context.Context, tx *sql.Tx, scope ControlScope,
 	rows, err := readPaperExecutionRows(ctx, tx, scope, run)
 	if err != nil {
 		return PaperResetRecovery{}, err
+	}
+	if history {
+		out.historicalRows = &rows
 	}
 	if count == 0 {
 		if len(rows.intents) > 0 || len(rows.fills) > 0 {
@@ -128,6 +137,9 @@ func readPaperResetRecovery(ctx context.Context, tx *sql.Tx, scope ControlScope,
 		if len(out.OpenRemaining) == 0 {
 			out.Phase = "await_completion"
 		}
+	}
+	if completed && out.Phase != "await_completion" {
+		return PaperResetRecovery{}, ErrPaperFactsCorrupt
 	}
 	return out, nil
 }
