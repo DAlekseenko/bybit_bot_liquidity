@@ -11,6 +11,9 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"bybit_bot_liquidity/internal/momentum/execution"
+	"bybit_bot_liquidity/internal/momentum/model"
 )
 
 // TestVerifiedEvidenceArchive проверяет подпись, интервалы и сохранение точных значений.
@@ -38,9 +41,88 @@ func TestVerifiedEvidenceArchive(t *testing.T) {
 	q := equityQ
 	q.Until = until
 	q.Nonce = "one-use"
+	late := archive
+	late.Replies = append([]evidenceReply(nil), archive.Replies...)
+	for i := range late.Replies {
+		late.Replies[i].IssuedAt = until.Add(time.Hour)
+	}
+	late.Replies[1].Marks = map[string]evidenceMark{"BTCUSDT": {Price: "120", EffectiveFrom: cut, VerifiedThrough: until.Add(time.Minute)}}
+	late.Replies[2].Marks = map[string]evidenceMark{"BTCUSDT": {Price: "123.456789", EffectiveFrom: until, VerifiedThrough: until.Add(time.Minute)}}
+	lateRaw, _ := json.Marshal(late)
+	lateVerified, err := newVerifiedEvidenceArchive(lateRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, lateRaw)), pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateQuery := q
+	lateQuery.Nonce = "late-mark"
+	lateReply, err := lateVerified.Lookup(context.Background(), lateQuery)
+	if err != nil || !lateReply.Marks["BTCUSDT"].VerifiedThrough.Equal(until) {
+		t.Fatalf("late verified mark not clipped to final cutoff: %+v %v", lateReply.Marks, err)
+	}
 	got, err := verified.Lookup(context.Background(), q)
 	if err != nil || got.Query.Nonce != q.Nonce || got.Marks["BTCUSDT"].Price != "123.456789" || len(got.Fills) != 1 || got.Fills[0].Qty != "0.000000000000000001" || len(got.Cash) != 1 {
 		t.Fatalf("lookup: %+v %v", got, err)
+	}
+	flat := archive
+	flat.Replies = append([]evidenceReply(nil), archive.Replies...)
+	flat.Replies[0].Positions = map[string]string{}
+	for i := 1; i < len(flat.Replies); i++ {
+		flat.Replies[i].Fills = []evidenceFill{}
+		flat.Replies[i].Cash = []evidenceCash{}
+		flat.Replies[i].Marks = map[string]evidenceMark{}
+	}
+	flatRaw, _ := json.Marshal(flat)
+	flatVerified, err := newVerifiedEvidenceArchive(flatRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, flatRaw)), pub)
+	if err != nil {
+		t.Fatalf("empty positions/marks rejected: %v", err)
+	}
+	flatQuery := equityQ
+	flatQuery.Until, flatQuery.Nonce = until, "flat"
+	flatReply, err := flatVerified.Lookup(context.Background(), flatQuery)
+	if err != nil || flatReply.Marks == nil || len(flatReply.Marks) != 0 {
+		t.Fatalf("flat mark set: %+v %v", flatReply.Marks, err)
+	}
+	emptyInterval := flatQuery
+	emptyInterval.From = until
+	if _, err := flatVerified.Lookup(context.Background(), emptyInterval); err != nil {
+		t.Fatalf("empty flat cutoff rejected: %v", err)
+	}
+	missingPositions := flat
+	missingPositions.Replies = append([]evidenceReply(nil), flat.Replies...)
+	missingPositions.Replies[0].Positions = nil
+	missingRaw, _ := json.Marshal(missingPositions)
+	if _, err := newVerifiedEvidenceArchive(missingRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, missingRaw)), pub); err == nil {
+		t.Fatal("nil positions accepted as flat baseline")
+	}
+	amount, err := model.ParseAmount("100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	price, err := model.ParsePrice("10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	qty, err := model.ParseQty("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshotInput := model.SnapshotInput{Environment: "testnet", AccountID: "a", ConfigVersion: "v1", CapturedAt: cut, Equity: amount,
+		Prices: map[string]model.Decimal{"BTCUSDT": price}, Positions: map[string]model.Decimal{}}
+	flatSnapshot, err := model.NewPortfolioSnapshot(snapshotInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := execution.EquityWindow{From: cut, Until: until, Fills: []model.ConfirmedFill{}, Cash: []execution.LedgerEntry{}, Marks: map[string]execution.MarkObservation{}}
+	if _, err := execution.ProjectReconciledEquity(flatSnapshot, window); err != nil {
+		t.Fatalf("flat equity rejected without marks: %v", err)
+	}
+	snapshotInput.Positions = map[string]model.Decimal{"BTCUSDT": qty}
+	longSnapshot, err := model.NewPortfolioSnapshot(snapshotInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execution.ProjectReconciledEquity(longSnapshot, window); err == nil {
+		t.Fatal("LONG equity accepted without a mark")
 	}
 	q.From, q.Until, q.Nonce = mid.Add(time.Minute), until.Add(-time.Nanosecond), "prior-mark"
 	prior, err := verified.Lookup(context.Background(), q)
@@ -85,8 +167,20 @@ func TestVerifiedEvidenceArchive(t *testing.T) {
 	}
 	gapQuery := equityQ
 	gapQuery.From, gapQuery.Until, gapQuery.Nonce = mid.Add(time.Minute), mid.Add(30*time.Minute), "mark-gap"
-	if _, err := gapVerified.Lookup(context.Background(), gapQuery); err == nil {
-		t.Fatal("mark gap accepted")
+	gapReply, err := gapVerified.Lookup(context.Background(), gapQuery)
+	if err != nil || len(gapReply.Marks) != 0 {
+		t.Fatalf("mark gap projection: %+v %v", gapReply.Marks, err)
+	}
+	gapSnapshotInput := snapshotInput
+	gapSnapshotInput.CapturedAt = gapQuery.From
+	gapLongSnapshot, err := model.NewPortfolioSnapshot(gapSnapshotInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gapWindow := execution.EquityWindow{From: gapQuery.From, Until: gapQuery.Until, Fills: []model.ConfirmedFill{},
+		Cash: []execution.LedgerEntry{}, Marks: map[string]execution.MarkObservation{}}
+	if _, err := execution.ProjectReconciledEquity(gapLongSnapshot, gapWindow); err == nil {
+		t.Fatal("LONG equity accepted after mark gap")
 	}
 	conflict := archive
 	conflict.Replies = append([]evidenceReply(nil), archive.Replies...)

@@ -32,16 +32,10 @@ func newVerifiedEvidenceArchive(raw []byte, signature string, key ed25519.Public
 	var a evidenceArchive
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&a) != nil || !atEnd(d) || len(a.Replies) == 0 || a.validate() != nil {
+	if d.Decode(&a) != nil || d.Decode(new(any)) != io.EOF || len(a.Replies) == 0 || a.validate() != nil {
 		return nil, errEvidenceArchive
 	}
 	return &a, nil
-}
-
-// atEnd запрещает дополнительные JSON-объекты после ожидаемого документа.
-func atEnd(d *json.Decoder) bool {
-	var extra any
-	return d.Decode(&extra) == io.EOF
 }
 
 // validate проверяет привязку, контрольную точку и сплошные интервалы источника.
@@ -53,8 +47,9 @@ func (a evidenceArchive) validate() error {
 		if !validEvidenceScope(r.Query) || r.IssuedAt.IsZero() || r.CoveredFrom.IsZero() || r.CoveredUntil.After(r.IssuedAt) || !r.CoveredUntil.After(r.CoveredFrom) || r.CoverageRef == "" {
 			return errEvidenceArchive
 		}
-		if r.Query.Kind == "startup" {
-			if start != nil || r.BaselineRef == "" || len(r.Positions) == 0 || r.Cash == nil || r.AsOf.IsZero() || r.AsOf.Before(r.CoveredFrom) || !r.AsOf.Before(r.CoveredUntil) {
+		switch r.Query.Kind {
+		case "startup":
+			if start != nil || r.BaselineRef == "" || r.Positions == nil || r.Cash == nil || r.AsOf.IsZero() || r.AsOf.Before(r.CoveredFrom) || !r.AsOf.Before(r.CoveredUntil) {
 				return errEvidenceArchive
 			}
 			for symbol, qty := range r.Positions {
@@ -63,12 +58,12 @@ func (a evidenceArchive) validate() error {
 				}
 			}
 			start = &a.Replies[i]
-		} else if r.Query.Kind == "equity" {
-			if r.Query.From.IsZero() || !r.Query.Until.After(r.Query.From) || !r.AsOf.Equal(r.Query.Until) || !r.CoveredFrom.Equal(r.Query.From) || !r.CoveredUntil.Equal(r.Query.Until) || r.Fills == nil || r.Cash == nil || len(r.Marks) == 0 {
+		case "equity":
+			if r.Query.From.IsZero() || !r.Query.Until.After(r.Query.From) || !r.AsOf.Equal(r.Query.Until) || !r.CoveredFrom.Equal(r.Query.From) || !r.CoveredUntil.Equal(r.Query.Until) || r.Fills == nil || r.Cash == nil || r.Marks == nil {
 				return errEvidenceArchive
 			}
 			windows = append(windows, r)
-		} else {
+		default:
 			return errEvidenceArchive
 		}
 	}
@@ -126,9 +121,10 @@ func (a *evidenceArchive) Lookup(ctx context.Context, q evidenceQuery) (evidence
 		if !sameEvidenceScope(r.Query, q) {
 			continue
 		}
-		if r.Query.Kind == "startup" {
+		switch r.Query.Kind {
+		case "startup":
 			start = r
-		} else if r.Query.Kind == "equity" {
+		case "equity":
 			windows = append(windows, *r)
 		}
 	}
@@ -147,7 +143,7 @@ func (a *evidenceArchive) Lookup(ctx context.Context, q evidenceQuery) (evidence
 		}
 		return r, nil
 	}
-	if q.Kind != "equity" || q.From.Before(start.AsOf) || !q.Until.After(q.From) || q.Until.After(start.CoveredUntil) {
+	if q.Kind != "equity" || q.From.Before(start.AsOf) || q.Until.Before(q.From) || q.Until.After(start.CoveredUntil) {
 		return evidenceReply{}, errEvidenceArchive
 	}
 	sort.Slice(windows, func(i, j int) bool { return windows[i].Query.From.Before(windows[j].Query.From) })
@@ -186,11 +182,14 @@ func (a *evidenceArchive) Lookup(ctx context.Context, q evidenceQuery) (evidence
 				}
 			}
 			if !ok || prior.EffectiveFrom.Before(m.EffectiveFrom) || prior.EffectiveFrom.Equal(m.EffectiveFrom) && prior.VerifiedThrough.Before(m.VerifiedThrough) {
+				if m.VerifiedThrough.After(r.CoveredUntil) {
+					m.VerifiedThrough = r.CoveredUntil
+				}
 				r.Marks[s] = m
 			}
 		}
 	}
-	if cursor.Before(q.Until) || len(r.Marks) == 0 {
+	if cursor.Before(q.Until) {
 		return evidenceReply{}, errEvidenceArchive
 	}
 	return r, nil
@@ -228,7 +227,7 @@ func (h evidenceRegistryHandler) ServeHTTP(w http.ResponseWriter, req *http.Requ
 	var q evidenceQuery
 	d := json.NewDecoder(io.LimitReader(req.Body, evidenceLimit+1))
 	d.DisallowUnknownFields()
-	if d.Decode(&q) != nil || !atEnd(d) || !validEvidenceScope(q) || q.Nonce == "" {
+	if d.Decode(&q) != nil || d.Decode(new(any)) != io.EOF || !validEvidenceScope(q) || q.Nonce == "" {
 		http.Error(w, "invalid evidence query", http.StatusBadRequest)
 		return
 	}
