@@ -8,11 +8,12 @@ COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
-RUN go build -ldflags="-s -w" -o /out/momentum ./cmd/momentum
+RUN go build -ldflags="-s -w" -o /out/momentum ./cmd/momentum && mkdir /out/evidence && touch /out/evidence/.volume
 
 # distroless nonroot: без shell и пакетного менеджера, UID 65532.
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/momentum /usr/local/bin/momentum
 COPY configs/ /etc/momentum/
+COPY --from=build --chown=65532:65532 /out/evidence /run/momentum-evidence
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/momentum"]
