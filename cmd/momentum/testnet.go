@@ -200,6 +200,9 @@ func (r weeklyRun) advance(ctx context.Context) (execution.Step, error) {
 		if err != nil || source.Environment != a.Scope.Environment || source.Account != r.account || strings.TrimSpace(source.Reference) == "" || !w.From.Equal(snapshot.CapturedAt()) || !w.Until.Equal(cutoff) {
 			return model.Decimal{}, errors.New("independent Testnet equity coverage unavailable")
 		}
+		if !equityCashMatchesStartup(rec.Audit, w) {
+			return model.Decimal{}, errors.New("independent Testnet cash evidence changed")
+		}
 		return execution.ProjectReconciledEquity(snapshot, w)
 	}}
 	permit, err := storage.NewTestnetPlanPermit(ctx, r.db, r.owner, a)

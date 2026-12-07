@@ -30,6 +30,7 @@ type startupAuditRequest struct {
 	Account                              bybit.StartupAccountMapping
 	Baseline, Coverage                   auditSource
 	Positions                            map[string]model.Decimal
+	Cash                                 []execution.LedgerEntry
 	AsOf, CoveredFrom, CoveredUntil, End time.Time
 	Limits                               storage.TestnetFactsLimits
 	MaxPages, MaxRecords                 int
@@ -40,6 +41,8 @@ type startupAuditReport struct {
 	observedAt        time.Time
 	verifiedPositions map[string]model.Decimal
 	verifiedOrders    map[string]model.AccountOrder
+	verifiedCash      []execution.LedgerEntry
+	cashFrom, cashEnd time.Time
 	facts             storage.TestnetAccountFacts
 	lastAttempts      map[string]int64
 	Findings          []execution.Finding
@@ -99,7 +102,13 @@ func readTestnetStartupAudit(ctx context.Context, db *sql.DB, client *bybit.Clie
 			return blockedAudit(execution.FindingForeignPosition, p.Symbol)
 		}
 	}
-	journal, finding := recovery.BuildStartupJournal(f, e.Evidence, r.Positions)
+	var journal recovery.StartupJournal
+	var finding *execution.Finding
+	if r.Cash == nil {
+		journal, finding = recovery.BuildStartupJournal(f, e.Evidence, r.Positions)
+	} else {
+		journal, finding = recovery.BuildStartupJournalWithCash(f, e.Evidence, r.Positions, r.Cash)
+	}
 	if finding != nil {
 		return blockedAudit(finding.Kind, finding.Subject)
 	}
@@ -149,7 +158,8 @@ func readTestnetStartupAudit(ctx context.Context, db *sql.DB, client *bybit.Clie
 		return blockedAudit("audit_interrupted", r.RunID)
 	}
 	report := execution.ReconcileStartup(journal.Input)
-	result := startupAuditReport{Findings: report.Findings, Repairs: report.Repairs, facts: f, lastAttempts: lastAttempts, observedAt: earliest}
+	result := startupAuditReport{Findings: report.Findings, Repairs: report.Repairs, facts: f, lastAttempts: lastAttempts, observedAt: earliest,
+		verifiedCash: slices.Clone(r.Cash), cashFrom: r.AsOf, cashEnd: r.End}
 	if len(result.Findings) == 0 && len(result.Repairs) == 0 {
 		result.verifiedPositions = maps.Clone(journal.Input.Positions)
 		result.verifiedOrders = maps.Clone(journal.ActiveOrders)

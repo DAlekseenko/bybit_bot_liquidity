@@ -37,7 +37,7 @@ func recoverTestnetStartup(ctx context.Context, db *sql.DB, owner *storage.Execu
 		return startupRecoveryResult{Audit: first}
 	}
 	unknown := false
-	if len(first.Repairs) > 0 {
+	if len(first.Repairs) > 0 || len(first.verifiedCash) > 0 {
 		err := storage.ApplyTestnetStartupRepairs(ctx, db, owner, startupRepairProof(first, initial), first.Repairs)
 		unknown = errors.Is(err, storage.ErrTestnetRepairsUnknown)
 		if err != nil && !unknown {
@@ -57,6 +57,9 @@ func recoverTestnetStartup(ctx context.Context, db *sql.DB, owner *storage.Execu
 	if len(final.Findings) > 0 || len(final.Repairs) > 0 {
 		return startupRecoveryResult{Audit: final}
 	}
+	if !sameVerifiedCash(first.verifiedCash, final.verifiedCash) {
+		return deny("cash_changed_during_startup")
+	}
 	if err := s.Complete(ctx, startupRepairProof(final, next), final.observedAt); err != nil {
 		if errors.Is(err, storage.ErrOwnerReconciliationRequired) {
 			return deny("control_or_execution_disabled")
@@ -68,5 +71,45 @@ func recoverTestnetStartup(ctx context.Context, db *sql.DB, owner *storage.Execu
 
 // startupRepairProof переносит только исходный снимок и поколения попыток завершённого аудита.
 func startupRepairProof(report startupAuditReport, req startupAuditRequest) storage.TestnetRepairProof {
-	return storage.TestnetRepairProof{Facts: report.facts, Limits: req.Limits, LastAttempts: report.lastAttempts}
+	return storage.TestnetRepairProof{Facts: report.facts, Limits: req.Limits, LastAttempts: report.lastAttempts, Cash: report.verifiedCash, CashFrom: report.cashFrom, CashEnd: report.cashEnd}
+}
+
+// sameVerifiedCash сравнивает точные денежные события независимо от порядка записей.
+func sameVerifiedCash(a, b []execution.LedgerEntry) bool {
+	if len(a) != len(b) || (a == nil) != (b == nil) {
+		return false
+	}
+	seen := make(map[string]execution.LedgerEntry, len(a))
+	for _, v := range a {
+		seen[v.SourceID] = v
+	}
+	for _, v := range b {
+		x, ok := seen[v.SourceID]
+		if !ok || x.Kind != v.Kind || x.Symbol != v.Symbol || !x.OccurredAt.Equal(v.OccurredAt) || !auditEqual(x.AmountUSDT, v.AmountUSDT) {
+			return false
+		}
+		delete(seen, v.SourceID)
+	}
+	return len(seen) == 0
+}
+
+// equityCashMatchesStartup сверяет обе выписки на общей части интервала.
+func equityCashMatchesStartup(a startupAuditReport, w execution.EquityWindow) bool {
+	if a.verifiedCash == nil {
+		return true
+	}
+	from := a.cashFrom
+	if w.From.After(from) {
+		from = w.From
+	}
+	cut := func(rows []execution.LedgerEntry) []execution.LedgerEntry {
+		matched := []execution.LedgerEntry{}
+		for _, row := range rows {
+			if row.OccurredAt.After(from) && row.OccurredAt.Before(a.cashEnd) && !row.OccurredAt.After(w.Until) {
+				matched = append(matched, row)
+			}
+		}
+		return matched
+	}
+	return sameVerifiedCash(cut(a.verifiedCash), cut(w.Cash))
 }
