@@ -1,0 +1,45 @@
+name: Momentum Compose evidence
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/momentum-compose.yml'
+      - 'Dockerfile.momentum'
+      - 'Dockerfile.momentum.dockerignore'
+      - 'go.mod'
+      - 'go.sum'
+      - 'cmd/momentum/**'
+      - 'internal/momentum/**'
+      - 'configs/momentum.testnet.example.yaml'
+      - 'ops/docker-compose.momentum.yml'
+      - 'ops/momentum.env.example'
+      - 'ops/testnet-evidence-smoke.py'
+      - 'ops/testdata/testnet_evidence_probe.go'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: momentum-compose-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  signed-evidence-socket:
+    name: Signed synthetic evidence over Compose socket
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Verify signed archive across isolated Compose containers
+        run: python3 ops/testnet-evidence-smoke.py
