@@ -13,7 +13,7 @@ volumes и данные не используются:
 | --- | --- |
 | `Dockerfile.momentum` | Сборка `cmd/momentum`; базовые образы закреплены по digest, итоговый образ distroless nonroot (UID 65532) |
 | `Dockerfile.momentum.dockerignore` | В контекст сборки попадают только `go.mod`, `go.sum`, `cmd/`, `internal/`, `configs/`; `data/`, `dist/` и `.env` исключены |
-| `ops/docker-compose.momentum.yml` | Сервисы `postgres`, публичный сбор `momentum` и виртуальный цикл `paper` |
+| `ops/docker-compose.momentum.yml` | Сервисы `postgres`, публичный сбор `momentum` виртуальный цикл `paper` и разовый запуск `testnet` |
 | `ops/momentum.env.example` | Пример env; рабочий `ops/momentum.env` в Git не попадает |
 
 Свойства:
@@ -74,6 +74,34 @@ docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env --
 миграции, регистрирует владельца и использует публичные рыночные данные для
 виртуальных исполнений. После остановки и повторного запуска с тем же проектом
 Compose, счётом и входными файлами Paper продолжит работу с сохранённого тома.
+
+## Разовый запуск согласованного плана на Testnet
+
+Профиль `testnet` использует локальный журнал и конфигурацию из
+`MOMENTUM_TESTNET_INPUT_DIR/config.yaml`. Файл монтируется внутри каталога
+`/run/momentum-testnet` только для чтения. Команда сервиса по умолчанию
+завершается с требованием явных параметров и разрешения на отправку.
+Пример из репозитория содержит `trading_enabled: false`. Для незавершённой недели требуется [доверенный источник свидетельств](TESTNET_EVIDENCE.md).
+Среда контейнера должна видеть его Unix-сокет в отдельном томе.
+
+Перед ручным запуском конкретные план, область, срок и пределы утверждает
+владелец согласно [сценарию приёмки](TESTNET_ACCEPTANCE.md). Только на время
+этого вызова предоставьте в окружении оператора UID и Testnet-ключи. Шаблон
+команды использует ранее утверждённые значения из окружения оператора.
+
+```sh
+docker compose -f ops/docker-compose.momentum.yml --env-file ops/momentum.env --profile testnet run --rm \
+  -e MOMENTUM_TESTNET_ACCOUNT_UID -e MOMENTUM_TESTNET_API_KEY -e MOMENTUM_TESTNET_API_SECRET \
+  -e MOMENTUM_TESTNET_EVIDENCE_SOCKET=/run/momentum-evidence/evidence.sock \
+  -e MOMENTUM_TESTNET_EVIDENCE_PUBLIC_KEY \
+  testnet testnet run -config /run/momentum-testnet/config.yaml \
+  -run "$RUN_ID" -plan-hash "$PLAN_HASH" -config-hash "$CONFIG_HASH" \
+  -control-revision "$CONTROL_REVISION" -account "$ACCOUNT_ID" -strategy "$STRATEGY_ID" \
+  -until "$UNTIL_UTC" -approve-send
+```
+
+Каждый вызов ограничен одним указанным планом и сроком. При отказе сохраните
+сообщение и сверьте состояние журнала перед последующими действиями.
 
 ## Локальные команды оператора paper
 
@@ -167,8 +195,8 @@ momentum testnet prepare -config "$CONFIG" -signals "$BATCH_HASH" -scheduled "$M
 
 Команда `momentum testnet run` читает сохранённый недельный план `baseline_delta_1x`.
 Для уже подтверждённого завершения она выводит `DONE` без обращения к бирже.
-Для незавершённой недели текущая сборка вернёт `baseline/coverage unverified` до подключения
-рабочего источника исходных позиций и покрытия в #105. Полный цикл с таким источником
+Для незавершённой недели команда требует [операторский источник свидетельств](TESTNET_EVIDENCE.md).
+При отсутствии настроек она возвращает `baseline/coverage unverified`. Полный цикл с таким источником
 проверяется на имитаторе в интеграционных тестах. Оператор задаёт параметры одного запуска.
 
 | Параметр | Что закрепляет оператор |

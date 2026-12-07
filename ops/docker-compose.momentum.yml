@@ -58,9 +58,44 @@ services:
         bind:
           create_host_path: false
 
+  testnet:
+    <<: *momentum-runtime
+    profiles: [testnet]
+    command: ["testnet", "run"]
+    volumes:
+      - type: bind
+        source: ${MOMENTUM_TESTNET_INPUT_DIR:-./momentum-testnet}
+        target: /run/momentum-testnet
+        read_only: true
+        bind:
+          create_host_path: false
+      - momentum-evidence:/run/momentum-evidence:ro
+
+  testnet-evidence:
+    profiles: [testnet-evidence]
+    build:
+      context: ..
+      dockerfile: Dockerfile.momentum
+    image: momentum:local
+    command: ["testnet", "evidence-serve"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+    volumes:
+      - momentum-evidence:/run/momentum-evidence
+      - type: bind
+        source: ${MOMENTUM_TESTNET_EVIDENCE_ARCHIVE_DIR:-./momentum-evidence}
+        target: /run/momentum-archive
+        read_only: true
+        bind:
+          create_host_path: false
+
 networks:
   # Единственная сеть проекта; входящих портов нет.
   momentum-egress: {}
 
 volumes:
   momentum-pgdata:
+  momentum-evidence:
