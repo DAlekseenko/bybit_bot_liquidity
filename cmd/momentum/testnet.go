@@ -120,7 +120,14 @@ func runTestnetWeekly(ctx context.Context, args []string, out io.Writer, rt pape
 		return writeWeeklyPhase(out, a.RunID, execution.PhaseDone)
 	}
 	if source == nil {
-		return noSource
+		socket, publicKey := os.Getenv("MOMENTUM_TESTNET_EVIDENCE_SOCKET"), os.Getenv("MOMENTUM_TESTNET_EVIDENCE_PUBLIC_KEY")
+		if socket == "" && publicKey == "" {
+			return noSource
+		}
+		source, err = newSocketEvidence(socket, publicKey, rt.now, v.Testnet.MaxDataAge, v.Testnet.RESTDeadline)
+		if err != nil {
+			return err
+		}
 	}
 	uid := bybit.StartupAccountMapping{AccountID: a.Scope.AccountID, UID: os.Getenv("MOMENTUM_TESTNET_ACCOUNT_UID")}
 	if uid.UID == "" {
