@@ -25,7 +25,7 @@ type success struct {
 	CutoffUTC string `json:"cutoff_utc"`
 }
 
-// main запускает публичный сбор или офлайн-бэктест без торговых вызовов.
+// main запускает выбранную команду Momentum.
 func main() {
 	if err := run(os.Args[1:], os.Stdout, nil); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
@@ -42,6 +42,11 @@ func run(args []string, stdout io.Writer, transport http.RoundTripper) error {
 func dispatch(parent context.Context, args []string, stdout io.Writer, rt paperRuntime) error {
 	if len(args) >= 2 && args[0] == "testnet" && args[1] == "prepare" {
 		return runTestnetPrepare(parent, args[2:], stdout, rt)
+	}
+	if len(args) >= 2 && args[0] == "testnet" && args[1] == "evidence-serve" {
+		ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return serveTestnetEvidence(ctx, args[2:], rt.now)
 	}
 	if len(args) >= 2 && args[0] == "testnet" && args[1] == "run" {
 		ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
