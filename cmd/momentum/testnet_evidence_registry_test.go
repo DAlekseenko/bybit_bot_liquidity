@@ -26,8 +26,8 @@ func TestVerifiedEvidenceArchive(t *testing.T) {
 	lastQ.Kind, lastQ.From, lastQ.Until = "equity", mid, until
 	archive := evidenceArchive{Replies: []evidenceReply{
 		{Query: startupQ, IssuedAt: until, AsOf: cut, CoveredFrom: from, CoveredUntil: until, BaselineRef: "signed-baseline", CoverageRef: "source-ledger", Positions: map[string]string{"BTCUSDT": "0.000000000000000001"}, Cash: []evidenceCash{}},
-		{Query: equityQ, IssuedAt: until, AsOf: mid, CoveredFrom: cut, CoveredUntil: mid, CoverageRef: "source-ledger", Fills: []evidenceFill{{ID: "f1", At: mid, Qty: "0.000000000000000001", Price: "1", Fee: "0"}}, Cash: []evidenceCash{}, Marks: map[string]evidenceMark{"BTCUSDT": {Price: "120", EffectiveFrom: cut, VerifiedThrough: mid}}},
-		{Query: lastQ, IssuedAt: until, AsOf: until, CoveredFrom: mid, CoveredUntil: until, CoverageRef: "source-ledger", Fills: []evidenceFill{}, Cash: []evidenceCash{{ID: "c1", At: until, Amount: "0.000000000000000001"}}, Marks: map[string]evidenceMark{"BTCUSDT": {Price: "123.456789", EffectiveFrom: mid, VerifiedThrough: until}}},
+		{Query: equityQ, IssuedAt: until, AsOf: mid, CoveredFrom: cut, CoveredUntil: mid, CoverageRef: "source-ledger", Fills: []evidenceFill{{ID: "f1", At: mid, Qty: "0.000000000000000001", Price: "1", Fee: "0"}}, Cash: []evidenceCash{}, Marks: map[string]evidenceMark{"BTCUSDT": {Price: "120", EffectiveFrom: cut, VerifiedThrough: until}}},
+		{Query: lastQ, IssuedAt: until, AsOf: until, CoveredFrom: mid, CoveredUntil: until, CoverageRef: "source-ledger", Fills: []evidenceFill{}, Cash: []evidenceCash{{ID: "c1", At: until, Amount: "0.000000000000000001"}}, Marks: map[string]evidenceMark{"BTCUSDT": {Price: "123.456789", EffectiveFrom: until, VerifiedThrough: until}}},
 	}}
 	raw, _ := json.Marshal(archive)
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw))
@@ -41,6 +41,16 @@ func TestVerifiedEvidenceArchive(t *testing.T) {
 	got, err := verified.Lookup(context.Background(), q)
 	if err != nil || got.Query.Nonce != q.Nonce || got.Marks["BTCUSDT"].Price != "123.456789" || len(got.Fills) != 1 || got.Fills[0].Qty != "0.000000000000000001" || len(got.Cash) != 1 {
 		t.Fatalf("lookup: %+v %v", got, err)
+	}
+	q.From, q.Until, q.Nonce = mid.Add(time.Minute), until.Add(-time.Nanosecond), "prior-mark"
+	prior, err := verified.Lookup(context.Background(), q)
+	if err != nil || prior.Marks["BTCUSDT"].Price != "120" {
+		t.Fatalf("ранний mark не покрыл cutoff после своего data-window: %+v %v", prior.Marks, err)
+	}
+	q.Until, q.Nonce = until, "boundary-mark"
+	boundary, err := verified.Lookup(context.Background(), q)
+	if err != nil || boundary.Marks["BTCUSDT"].Price != "123.456789" {
+		t.Fatalf("новый mark не применён на включительной границе: %+v %v", boundary.Marks, err)
 	}
 	startupQ.Nonce, startupQ.Until = "poll", until
 	baseline, err := verified.Lookup(context.Background(), startupQ)
@@ -63,6 +73,44 @@ func TestVerifiedEvidenceArchive(t *testing.T) {
 		if _, err := newVerifiedEvidenceArchive(encoded, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, encoded)), pub); err == nil {
 			t.Fatalf("accepted interval shift %s", shift)
 		}
+	}
+	gap := archive
+	gap.Replies = append([]evidenceReply(nil), archive.Replies...)
+	gap.Replies[1].Marks = map[string]evidenceMark{"BTCUSDT": {Price: "120", EffectiveFrom: cut, VerifiedThrough: mid}}
+	gap.Replies[2].Marks = map[string]evidenceMark{"BTCUSDT": {Price: "123.456789", EffectiveFrom: until, VerifiedThrough: until}}
+	gapRaw, _ := json.Marshal(gap)
+	gapVerified, err := newVerifiedEvidenceArchive(gapRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, gapRaw)), pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gapQuery := equityQ
+	gapQuery.From, gapQuery.Until, gapQuery.Nonce = mid.Add(time.Minute), mid.Add(30*time.Minute), "mark-gap"
+	if _, err := gapVerified.Lookup(context.Background(), gapQuery); err == nil {
+		t.Fatal("mark gap accepted")
+	}
+	conflict := archive
+	conflict.Replies = append([]evidenceReply(nil), archive.Replies...)
+	conflict.Replies[2].Marks = map[string]evidenceMark{"BTCUSDT": {Price: "123.456789", EffectiveFrom: cut, VerifiedThrough: until}}
+	conflictRaw, _ := json.Marshal(conflict)
+	conflictVerified, err := newVerifiedEvidenceArchive(conflictRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, conflictRaw)), pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markQuery := equityQ
+	markQuery.From, markQuery.Until, markQuery.Nonce = mid.Add(time.Minute), until, "same-boundary"
+	if _, err := conflictVerified.Lookup(context.Background(), markQuery); err == nil {
+		t.Fatal("conflicting marks with the same effective boundary accepted")
+	}
+	equivalent := archive
+	equivalent.Replies = append([]evidenceReply(nil), archive.Replies...)
+	equivalent.Replies[2].Marks = map[string]evidenceMark{"BTCUSDT": {Price: "120.00", EffectiveFrom: cut, VerifiedThrough: until}}
+	equivalentRaw, _ := json.Marshal(equivalent)
+	equivalentVerified, err := newVerifiedEvidenceArchive(equivalentRaw, base64.StdEncoding.EncodeToString(ed25519.Sign(priv, equivalentRaw)), pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := equivalentVerified.Lookup(context.Background(), markQuery); err != nil {
+		t.Fatalf("numerically equal marks rejected: %v", err)
 	}
 }
 

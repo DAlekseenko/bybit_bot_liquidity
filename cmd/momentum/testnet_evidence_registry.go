@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"sort"
 	"time"
+
+	"bybit_bot_liquidity/internal/momentum/model"
 )
 
 var errEvidenceArchive = errors.New("verified evidence archive unavailable or invalid")
@@ -140,7 +142,6 @@ func (a *evidenceArchive) Lookup(ctx context.Context, q evidenceQuery) (evidence
 		r := *start
 		r.Query = q
 		r.Cash = []evidenceCash{}
-		r.IssuedAt = start.IssuedAt
 		for _, w := range windows {
 			r.Cash = append(r.Cash, filterStartupCash(w.Cash, start.AsOf, start.CoveredUntil)...)
 		}
@@ -169,18 +170,24 @@ func (a *evidenceArchive) Lookup(ctx context.Context, q evidenceQuery) (evidence
 				r.Cash = append(r.Cash, c)
 			}
 		}
-		if !w.Query.Until.Before(q.Until) {
-			for s, m := range w.Marks {
-				if !m.EffectiveFrom.After(q.Until) && !m.VerifiedThrough.Before(q.Until) {
-					r.Marks[s] = m
+		cursor = w.Query.Until
+	}
+	for _, w := range windows {
+		for s, m := range w.Marks {
+			if m.EffectiveFrom.After(q.Until) || m.VerifiedThrough.Before(q.Until) {
+				continue
+			}
+			prior, ok := r.Marks[s]
+			if ok && prior.EffectiveFrom.Equal(m.EffectiveFrom) && prior.Price != m.Price {
+				priorPrice, priorErr := model.ParsePrice(prior.Price)
+				markPrice, markErr := model.ParsePrice(m.Price)
+				if priorErr != nil || markErr != nil || !auditEqual(priorPrice, markPrice) {
+					return evidenceReply{}, errEvidenceArchive
 				}
 			}
-		}
-		if w.Query.Until.After(cursor) {
-			cursor = w.Query.Until
-		}
-		if !cursor.Before(q.Until) {
-			break
+			if !ok || prior.EffectiveFrom.Before(m.EffectiveFrom) || prior.EffectiveFrom.Equal(m.EffectiveFrom) && prior.VerifiedThrough.Before(m.VerifiedThrough) {
+				r.Marks[s] = m
+			}
 		}
 	}
 	if cursor.Before(q.Until) || len(r.Marks) == 0 {
